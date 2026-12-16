@@ -1,0 +1,1115 @@
+/*
+ * ComfortNet CTK04 Card
+ *
+ * A Home Assistant Lovelace card for any climate entity, drawn to look and
+ * behave like the ComfortNet CTK04 touchscreen thermostat: HOME / FAN /
+ * SYSTEM / MENU tabs, the INDOOR / OUTDOOR / STATUS home screen, round
+ * set-point arrows, and the blue list screens with Cancel / Help / Done.
+ *
+ * No build step and no dependencies: drop the file in /config/www and add it
+ * as a dashboard resource (type: module), or install it with HACS.
+ */
+
+const CARD_VERSION = '0.1.0';
+const CARD_TAG = 'comfortnet-ctk04-card';
+const EDITOR_TAG = 'comfortnet-ctk04-card-editor';
+
+// ClimateEntityFeature bits (homeassistant/components/climate/const.py).
+const FEAT = {
+  TARGET_TEMPERATURE: 1,
+  TARGET_TEMPERATURE_RANGE: 2,
+  TARGET_HUMIDITY: 4,
+  FAN_MODE: 8,
+  PRESET_MODE: 16,
+  SWING_MODE: 32,
+};
+
+// Labels as the CTK04 shows them, where it has one. Anything else falls back
+// to Home Assistant's own translation of the attribute value.
+const MODE_ORDER = ['heat', 'cool', 'heat_cool', 'auto', 'dry', 'fan_only', 'off'];
+const MODE_LABELS = {
+  off: 'Off', heat: 'Heat', cool: 'Cool', heat_cool: 'Automatic',
+  auto: 'Auto', dry: 'Dry', fan_only: 'Fan Only',
+};
+const FAN_LABELS = {
+  auto: 'Auto', on: 'On', off: 'Off', circulate: 'Circulate',
+  low: 'Low', medium: 'Medium', middle: 'Medium', high: 'High',
+};
+const ACTION_STATUS = {
+  heating: 'heat on', cooling: 'cool on', fan: 'fan on', drying: 'drying',
+  defrosting: 'defrost', preheating: 'preheating',
+};
+// The line under the indoor reading ("following schedule" on the real one).
+const PRESET_LINES = {
+  schedule: 'following schedule', hold: 'permanent hold', none: '',
+  temporary_hold: 'temporary hold', vacation: 'vacation hold',
+};
+
+const PAGE = 4;          // list rows visible at once, as on the thermostat
+const STATUS_PAGE = 7;   // lines per page on Equipment Status
+const COMMIT_DELAY = 1500;
+const PENDING_TIMEOUT = 8000;
+const CLEAN_SECONDS = 30;
+
+const HELP = {
+  home: 'Touch ▲ or ▼ to change the temperature setting. In Automatic, '
+    + 'touch HEAT or COOL first to pick which setting the arrows change. '
+    + 'Touch FAN, SYSTEM or MENU at the top for more settings.',
+  system: 'Choose how the system runs: Heat, Cool, Automatic (switches between '
+    + 'heating and cooling as needed) or Off. Touch Done to save.',
+  fan: 'Auto runs the fan only while heating or cooling. On runs it all the '
+    + 'time. Circulate runs it part of the time to mix the air. Touch Done to save.',
+  menu: 'Touch an item to open it. Use the arrows to see more items.',
+  preset: 'Choose a schedule or hold setting, then touch Done.',
+  swing: 'Choose an air direction setting, then touch Done.',
+  humidity: 'Touch ◀ or ▶ to set the humidity you want. Touch Done to save.',
+  status: 'Shows what the system is doing right now.',
+};
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[c]));
+const cap = (s) => { s = String(s).replace(/_/g, ' '); return s.charAt(0).toUpperCase() + s.slice(1); };
+const num = (v) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
+const clamp = (v, lo, hi) => Math.min(hi ?? Infinity, Math.max(lo ?? -Infinity, v));
+
+const TRI_UP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5 21 19H3z"/></svg>';
+const TRI_DOWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19 3 5h18z"/></svg>';
+const TRI_LEFT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12 19 3v18z"/></svg>';
+const TRI_RIGHT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12 5 21V3z"/></svg>';
+const CLOUD = `<svg class="cloud" viewBox="0 0 220 60" preserveAspectRatio="none" aria-hidden="true">
+  <defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#fff" stop-opacity=".75"/><stop offset="1" stop-color="#c9daf5" stop-opacity=".25"/>
+  </linearGradient></defs>
+  <g fill="url(#cg)"><ellipse cx="70" cy="44" rx="52" ry="16"/><ellipse cx="112" cy="30" rx="36" ry="22"/>
+  <ellipse cx="150" cy="40" rx="44" ry="17"/><ellipse cx="84" cy="30" rx="22" ry="15"/><ellipse cx="180" cy="48" rx="34" ry="11"/></g></svg>`;
+const WAVES = `<svg viewBox="0 0 20 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+  <path d="M7 11a4 4 0 0 1 6 0"/><path d="M4.5 8.5a7.5 7.5 0 0 1 11 0"/><path d="M2 6a11 11 0 0 1 16 0"/></g><circle cx="10" cy="13.4" r="1.3" fill="currentColor"/></svg>`;
+
+const CSS = `
+:host { display: block; }
+ha-card { display: block; overflow: hidden; padding: var(--ctk-card-padding, 12px); }
+ha-card.bare { padding: 0; }
+* { box-sizing: border-box; }
+button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+button:disabled { cursor: default; }
+button:focus-visible { outline: .5cqw solid #ffd54a; outline-offset: .3cqw; }
+
+/* ---- the white housing ---- */
+.wrap { container-type: inline-size; margin: 0 auto; max-width: var(--ctk-max-width, 720px); }
+.device {
+  container-type: inline-size; position: relative;
+  padding: 8.6cqw 7.4cqw 7.6cqw; border-radius: 8cqw / 11cqw;
+  background: linear-gradient(180deg, #ffffff 0%, #f3f4f6 55%, #e2e4e8 100%);
+  box-shadow: inset 0 -.7cqw 1.4cqw rgba(0,0,0,.10), inset 0 .5cqw .7cqw #fff,
+    0 .8cqw 2.4cqw rgba(0,0,0,.28), 0 .15cqw .3cqw rgba(0,0,0,.18);
+}
+.logo { position: absolute; top: 2.3cqw; left: 0; right: 0; display: flex; flex-direction: column; align-items: center;
+  color: #8a8e95; font-family: Arial, "Helvetica Neue", sans-serif; pointer-events: none; }
+.logo .word { display: flex; align-items: flex-start; font-style: italic; font-weight: 700; font-size: 3.7cqw; line-height: 1;
+  letter-spacing: -.05cqw; text-shadow: 0 .12cqw 0 #fff; }
+.logo .word svg { width: 2.3cqw; height: 1.9cqw; margin-left: .2cqw; margin-top: -.6cqw; }
+.logo .sub { font-size: 1.05cqw; letter-spacing: .25cqw; font-style: italic; margin-top: .25cqw; }
+.devname { position: absolute; bottom: 2.3cqw; left: 0; right: 0; text-align: center; color: #9a9ea5;
+  font: 600 2.1cqw/1 Arial, sans-serif; letter-spacing: .1cqw; pointer-events: none; }
+.bezel { padding: 1.4cqw; border-radius: 2.4cqw; background: linear-gradient(180deg, #e9eaed, #f7f8f9);
+  box-shadow: inset 0 .35cqw .9cqw rgba(0,0,0,.22), 0 .15cqw 0 #fff; }
+.glass { padding: .55cqw; border-radius: 1.1cqw; background: #0b1530; box-shadow: 0 0 0 .15cqw #b9bcc2; }
+
+/* ---- the LCD ---- */
+.screen {
+  container-type: inline-size; position: relative; aspect-ratio: 480 / 272; overflow: hidden; border-radius: .7cqw;
+  display: flex; flex-direction: column; color: #fff; user-select: none; -webkit-user-select: none;
+  font-family: "Frutiger", "Myriad Pro", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  background: linear-gradient(180deg, #24508f 0%, #18407f 50%, #0f2c60 100%);
+}
+.screen.blue { background: linear-gradient(180deg, #1c50e2 0%, #1543cc 100%); }
+.screen::after { /* faint glass sheen */
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(160deg, rgba(255,255,255,.10) 0%, rgba(255,255,255,0) 38%);
+}
+
+.tabs { display: flex; flex: 0 0 auto; height: 8.4cqw; background: linear-gradient(180deg, #24468a 0%, #0c2459 100%);
+  border-bottom: .3cqw solid #06173d; }
+.tab { flex: 1; border: 0; border-right: .25cqw solid rgba(255,255,255,.38); background: none;
+  font-weight: 700; font-size: 3.5cqw; letter-spacing: .12cqw; color: #fff; padding: 0; }
+.tab:last-child { border-right: 0; }
+.tab.active { background: linear-gradient(180deg, #ffffff, #e9eefb); color: #1240c4; border-radius: .9cqw .9cqw 0 0; }
+
+/* ---- home ---- */
+.home { flex: 1; display: flex; gap: 1.4cqw; padding: 1.7cqw; min-height: 0; }
+.panel { flex: 1; display: flex; min-width: 0; border-radius: 1.3cqw; border: .3cqw solid rgba(176,200,242,.45);
+  background: linear-gradient(180deg, rgba(255,255,255,.08), rgba(255,255,255,.02)); }
+.left { width: 47%; padding: 2cqw 2.2cqw; border-right: .3cqw solid rgba(176,200,242,.32); display: flex;
+  flex-direction: column; gap: 1.2cqw; min-width: 0; }
+.date { font-weight: 700; font-size: 3.35cqw; line-height: 1.1; white-space: nowrap; }
+.time { font-weight: 700; font-size: 5.1cqw; line-height: 1; margin-top: -.4cqw; white-space: nowrap; }
+.sec { min-width: 0; }
+.lbl { font-size: 2.55cqw; color: #d3def4; letter-spacing: .05cqw; line-height: 1.2; }
+.sec .lbl { border-bottom: .22cqw solid rgba(255,255,255,.38); padding-bottom: .4cqw; margin-bottom: .5cqw; }
+.val { font-size: 3.25cqw; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.val b { font-weight: 700; }
+.left .spacer { flex: 1; }
+.center { position: relative; flex: 1; min-width: 0; padding: 1.8cqw 2cqw 0; display: flex; flex-direction: column; }
+.big { font-weight: 700; font-size: 22cqw; line-height: .86; letter-spacing: -.6cqw; margin-top: .6cqw;
+  display: flex; align-items: flex-start; text-shadow: 0 .3cqw .8cqw rgba(0,0,0,.35); }
+.big .deg { font-size: 9.5cqw; line-height: 1; margin-left: .4cqw; letter-spacing: 0; }
+.big.dim { font-size: 14cqw; opacity: .6; }
+.hum { font-size: 3.25cqw; margin-top: 1.1cqw; white-space: nowrap; }
+.hum b { font-weight: 700; }
+.cloud { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 11cqw; pointer-events: none; }
+.sched { position: absolute; left: 0; right: 0; bottom: .9cqw; border: 0; background: none; padding: .4cqw 0;
+  font-weight: 700; font-size: 3.15cqw; color: #fff; text-shadow: 0 .15cqw .4cqw rgba(0,40,110,.9); }
+.sched:disabled { opacity: 1; }
+
+.right { flex: 0 0 15.5cqw; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  padding: .4cqw 0; border-radius: 8cqw; background: linear-gradient(180deg, rgba(0,0,0,.10), rgba(0,0,0,.22)); }
+.round { width: 12.4cqw; height: 12.4cqw; border-radius: 50%; padding: 0; display: grid; place-items: center;
+  border: .55cqw solid #e6edfa; transition: transform .06s, filter .06s;
+  background: radial-gradient(circle at 50% 28%, #6c9be6 0%, #2558b4 42%, #0f2f72 100%);
+  box-shadow: 0 .45cqw .9cqw rgba(0,0,0,.5), inset 0 .3cqw .5cqw rgba(255,255,255,.35); }
+.round svg { width: 44%; height: 44%; fill: #fff; filter: drop-shadow(0 .2cqw .2cqw rgba(0,0,0,.35)); }
+.round:disabled { opacity: .35; }
+.setto { text-align: center; line-height: 1; }
+.setto .lbl { font-weight: 700; font-size: 2.45cqw; color: #fff; letter-spacing: .1cqw; }
+.setto .sp { font-weight: 700; font-size: 6.4cqw; margin-top: .5cqw; }
+.setto .sp sup, .chip .sp sup { font-size: .5em; vertical-align: top; position: relative; top: .1em; }
+.chips { display: flex; flex-direction: column; gap: .8cqw; width: 100%; padding: 0 .8cqw; }
+.chip { border: .28cqw solid transparent; border-radius: 1.4cqw; background: none; padding: .5cqw 0 .6cqw; line-height: 1; }
+.chip .lbl { font-weight: 700; font-size: 2.2cqw; letter-spacing: .1cqw; }
+.chip.heat .lbl { color: #ffb15e; }
+.chip.cool .lbl { color: #8fd3ff; }
+.chip .sp { font-weight: 700; font-size: 4.9cqw; margin-top: .3cqw; }
+.chip.sel { border-color: #e6edfa; background: rgba(255,255,255,.14); }
+.pending .sp, .sp.pending { color: #ffe680; }
+
+/* ---- list screens ---- */
+.body { flex: 1; display: flex; gap: 1.6cqw; padding: 1.6cqw 1.8cqw 1.4cqw; min-height: 0; }
+.list { flex: 1; display: flex; flex-direction: column; gap: 1.35cqw; min-width: 0; }
+.item { height: 7.6cqw; flex: 0 0 auto; border-radius: 1.2cqw; border: .3cqw solid #d9e5ff; padding: 0 2cqw;
+  background: linear-gradient(180deg, #2a62f0 0%, #1747d2 100%); color: #fff; font-weight: 700; font-size: 3.6cqw;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: filter .06s, transform .06s; }
+.item.sel { background: linear-gradient(180deg, #ffffff, #e4ebfb); color: #1240c4; border-color: #fff; }
+.item.sel::before { content: "\\2713  "; }
+.item.empty { background: none; border-color: rgba(217,229,255,.55); border-bottom-color: transparent; }
+.note { flex: 1; display: grid; place-items: center; text-align: center; font-weight: 700; font-size: 3.5cqw; padding: 2cqw;
+  border: .3cqw solid rgba(217,229,255,.6); border-radius: 1.2cqw; }
+.pill { flex: 0 0 15cqw; display: flex; flex-direction: column; justify-content: space-between; align-items: center;
+  padding: 1.1cqw 0; border: .38cqw solid #fff; border-radius: 8cqw; }
+.wht { width: 11.6cqw; height: 11.6cqw; border-radius: 50%; border: 0; padding: 0; display: grid; place-items: center;
+  background: radial-gradient(circle at 50% 30%, #ffffff 0%, #e8eefc 100%); box-shadow: 0 .3cqw .6cqw rgba(0,0,0,.35);
+  transition: transform .06s, filter .06s; }
+.wht svg { width: 46%; height: 46%; fill: #1240c4; }
+.wht:disabled { opacity: .35; }
+.bar { flex: 0 0 auto; display: flex; gap: 1.5cqw; padding: 0 1.8cqw 1.6cqw; }
+.btn { flex: 1; height: 8cqw; border-radius: 1.1cqw; border: .3cqw solid #fff; font-weight: 700; font-size: 3.6cqw;
+  line-height: 1; color: #fff; padding: 0 .6cqw; transition: transform .06s, filter .06s; }
+.btn.red { background: linear-gradient(180deg, #ff3a3a, #dc0f16); }
+.btn.yellow { background: linear-gradient(180deg, #ffbb2b, #f29c00); }
+.btn.green { background: linear-gradient(180deg, #1fb64c, #0d9133); }
+.btn.ghost { background: linear-gradient(180deg, #2a62f0, #1747d2); }
+.btn.spacer { visibility: hidden; }
+
+/* ---- dialog screens ---- */
+.dtitle { flex: 0 0 auto; text-align: center; font-weight: 700; font-size: 3.5cqw; padding: 1.4cqw 0 .8cqw; }
+.dbody { flex: 1; display: flex; flex-direction: column; gap: 1.3cqw; padding: 0 1.8cqw 1.4cqw; min-height: 0; }
+.zones { position: relative; display: flex; gap: .8cqw; height: 5cqw; flex: 0 0 auto; }
+.zone { flex: 1; display: grid; place-items: center; font-weight: 700; font-size: 3.2cqw; }
+.zone.dry { background: #f39a1d; } .zone.ok { background: #69c22a; flex: 1.3; } .zone.wet { background: #16b1ea; }
+.marker { position: absolute; bottom: -1.3cqw; width: 0; height: 0; transform: translateX(-50%);
+  border-left: 1.4cqw solid transparent; border-right: 1.4cqw solid transparent; border-bottom: 1.6cqw solid #fff; }
+.adj { display: flex; align-items: center; justify-content: space-between; gap: 1.5cqw; flex: 0 0 auto;
+  border: .3cqw solid #d9e5ff; padding: .8cqw; }
+.sq { width: 7cqw; height: 6.4cqw; border: .3cqw solid #fff; background: #1747d2; padding: 0; display: grid; place-items: center;
+  transition: transform .06s, filter .06s; }
+.sq svg { width: 55%; height: 55%; fill: #fff; }
+.sq:disabled { opacity: .35; }
+.adjval { font-weight: 700; font-size: 5.6cqw; border: .3cqw solid #fff; padding: .2cqw 2cqw; min-width: 16cqw; text-align: center; }
+.line { text-align: center; font-weight: 700; font-size: 3.4cqw; border: .3cqw solid #d9e5ff; padding: .7cqw; flex: 0 0 auto; }
+.row2 { display: flex; align-items: flex-end; gap: 2cqw; flex: 1; min-height: 0; }
+.row2 .sec { flex: 1; }
+.status-wrap { flex: 1; display: flex; gap: 1.6cqw; min-height: 0; }
+.status { flex: 1; border: .3cqw solid #d9e5ff; border-radius: 1.2cqw; padding: 1.2cqw 2cqw; font-size: 3.1cqw; line-height: 1.5;
+  overflow: hidden; }
+.status .k { color: #d3def4; }
+.status .v { font-weight: 700; }
+
+/* ---- overlays ---- */
+.overlay { position: absolute; inset: 3cqw 4cqw; z-index: 2; display: flex; flex-direction: column; gap: 2cqw;
+  padding: 2.6cqw 3cqw 2.4cqw; border-radius: 1.6cqw; border: .4cqw solid #fff;
+  background: linear-gradient(180deg, #1b4fdf, #0f36b0); box-shadow: 0 1cqw 3cqw rgba(0,0,0,.55); }
+.overlay h2 { margin: 0; font-size: 3.8cqw; }
+.overlay p { margin: 0; flex: 1; font-size: 3.3cqw; line-height: 1.45; overflow: hidden; }
+.overlay .bar { padding: 0; justify-content: flex-end; }
+.overlay .btn { flex: 0 0 24cqw; }
+.msg { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.6cqw;
+  text-align: center; padding: 4cqw; }
+.msg .t1 { font-weight: 700; font-size: 4.6cqw; }
+.msg .t2 { font-size: 3.2cqw; color: #d3def4; word-break: break-all; }
+.msg .count { font-weight: 700; font-size: 16cqw; line-height: 1; }
+.screen.clean { background: #071330; }
+
+/* ---- touch feedback ---- */
+.pressed, button:not(:disabled):active { transform: scale(.95); filter: brightness(1.22); }
+.tab.pressed, .tab:not(:disabled):active { transform: none; filter: brightness(1.35); }
+.sched.pressed, .sched:not(:disabled):active { transform: none; filter: none; opacity: .7; }
+`;
+
+class ComfortNetCtk04Card extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this._screen = 'home';
+    this._sel = 'low';          // which set point the arrows change in Automatic
+    this._pending = null;       // set points changed here but not yet confirmed by HA
+    this._pendingSent = false;
+    this._choice = null;        // option picked on a list screen, applied on Done
+    this._humChoice = null;
+    this._scroll = 0;
+    this._help = false;
+    this._refs = [];
+    this._onClick = this._onClick.bind(this);
+    this._onDown = this._onDown.bind(this);
+    this._onUp = this._onUp.bind(this);
+    this.shadowRoot.addEventListener('click', this._onClick);
+    this.shadowRoot.addEventListener('pointerdown', this._onDown);
+    this.shadowRoot.addEventListener('pointerup', this._onUp);
+    this.shadowRoot.addEventListener('pointercancel', this._onUp);
+    this.shadowRoot.addEventListener('pointerleave', this._onUp, true);
+    this.shadowRoot.addEventListener('contextmenu', (e) => { if (e.target.closest?.('[data-hold]')) e.preventDefault(); });
+  }
+
+  // ---------- Lovelace API ----------
+
+  static getConfigElement() { return document.createElement(EDITOR_TAG); }
+
+  static getStubConfig(hass) {
+    const entity = Object.keys(hass?.states || {}).find((id) => id.startsWith('climate.')) || '';
+    return { entity };
+  }
+
+  setConfig(config) {
+    if (!config || typeof config.entity !== 'string' || !config.entity.startsWith('climate.')) {
+      throw new Error('Set "entity" to a climate entity, e.g. climate.thermostat');
+    }
+    this._config = { show_bezel: true, beep: false, screen_timeout: 60, ...config };
+    this._screen = 'home';
+    this._refs = [];
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    const c = this._config;
+    if (!c) return;
+    const refs = [c.entity, c.outdoor_temperature_entity, c.outdoor_humidity_entity, c.weather_entity]
+      .map((id) => (id ? hass.states[id] : undefined));
+    const changed = refs.length !== this._refs.length || refs.some((r, i) => r !== this._refs[i]);
+    if (!changed && this.shadowRoot.childElementCount) return;
+    this._refs = refs;
+    this._reconcilePending();
+    if (this._holding) this._dirty = true;
+    else this._render();
+  }
+
+  get hass() { return this._hass; }
+
+  getCardSize() { return 6; }
+
+  getGridOptions() { return { columns: 12, min_columns: 6 }; }
+
+  connectedCallback() {
+    this._clock = setInterval(() => this._tickClock(), 10000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._clock);
+    clearTimeout(this._idleTimer);
+    clearInterval(this._cleanTimer);
+    this._stopRepeat();
+    if (this._pending && !this._pendingSent) this._commit();
+  }
+
+  // ---------- state helpers ----------
+
+  get _stateObj() { return this._hass?.states[this._config.entity]; }
+
+  get _attrs() { return this._stateObj?.attributes || {}; }
+
+  _features() { return Number(this._attrs.supported_features) || 0; }
+
+  _unit() { return this._hass?.config?.unit_system?.temperature || '°F'; }
+
+  _step() {
+    const s = num(this._attrs.target_temp_step);
+    if (s) return s;
+    return this._unit() === '°C' ? 0.5 : 1;
+  }
+
+  _round(v) { const s = this._step(); return Math.round(v / s) * s; }
+
+  _deadband() {
+    const d = num(this._config.deadband);
+    if (d !== null && d >= 0) return d;
+    return this._unit() === '°C' ? 1 : 2;
+  }
+
+  _fmtTemp(v, decimals) {
+    v = num(v);
+    if (v === null) return '--';
+    const d = decimals ?? (this._step() < 1 ? 1 : 0);
+    return v.toFixed(d);
+  }
+
+  _fmtIndoor(v) {
+    v = num(v);
+    if (v === null) return null;
+    if (this._unit() === '°C') return (Math.round(v * 2) / 2).toFixed(Number.isInteger(Math.round(v * 2) / 2) ? 0 : 1);
+    return String(Math.round(v));
+  }
+
+  // How the set point(s) work for this entity in its current mode.
+  _model() {
+    const s = this._stateObj;
+    const a = this._attrs;
+    if (!s) return { kind: 'none' };
+    if (num(a.temperature) !== null) return { kind: 'single', key: 'temperature' };
+    if (num(a.target_temp_low) !== null && num(a.target_temp_high) !== null) {
+      if (s.state === 'heat') return { kind: 'single', key: 'target_temp_low', range: true };
+      if (s.state === 'cool') return { kind: 'single', key: 'target_temp_high', range: true };
+      return { kind: 'dual', range: true };
+    }
+    return { kind: 'none' };
+  }
+
+  _value(key) {
+    if (this._pending && this._pending[key] !== undefined) return this._pending[key];
+    return num(this._attrs[key]);
+  }
+
+  _label(attr, value, map) {
+    if (value === null || value === undefined) return '--';
+    if (map && map[value]) return map[value];
+    const h = this._hass;
+    if (h?.formatEntityAttributeValue) {
+      try {
+        const r = h.formatEntityAttributeValue(this._stateObj, attr, value);
+        if (r && r !== value) return r;
+      } catch (e) { /* fall through */ }
+    }
+    return cap(value);
+  }
+
+  _outdoor() {
+    const c = this._config;
+    const st = this._hass.states;
+    let t = null;
+    let h = null;
+    if (c.outdoor_temperature_entity) t = num(st[c.outdoor_temperature_entity]?.state);
+    if (c.outdoor_humidity_entity) h = num(st[c.outdoor_humidity_entity]?.state);
+    const w = c.weather_entity ? st[c.weather_entity] : null;
+    if (w) {
+      if (t === null) t = num(w.attributes.temperature);
+      if (h === null) h = num(w.attributes.humidity);
+    }
+    if (!c.outdoor_temperature_entity && !c.outdoor_humidity_entity && !w) return null;
+    return { t, h };
+  }
+
+  _statusText() {
+    const s = this._stateObj;
+    const act = this._attrs.hvac_action;
+    if (ACTION_STATUS[act]) return ACTION_STATUS[act];
+    if (s.state === 'off') return 'system off';
+    return `${(MODE_LABELS[s.state] || cap(s.state)).toLowerCase()} mode`;
+  }
+
+  _presetLine() {
+    const p = this._attrs.preset_mode;
+    if (p === null || p === undefined) return '';
+    const key = String(p).toLowerCase().replace(/\s+/g, '_');
+    if (key in PRESET_LINES) return PRESET_LINES[key];
+    return this._label('preset_mode', p).toLowerCase();
+  }
+
+  _hasPresets() { return (this._attrs.preset_modes || []).length > 0; }
+
+  _hasHumidity() {
+    return (this._features() & FEAT.TARGET_HUMIDITY) !== 0 || num(this._attrs.humidity) !== null;
+  }
+
+  // ---------- clock ----------
+
+  _dateParts() {
+    const now = new Date();
+    const loc = this._hass?.locale || {};
+    const lang = loc.language || this._hass?.language || 'en-US';
+    const opts = {};
+    if (loc.time_zone === 'server' && this._hass?.config?.time_zone) opts.timeZone = this._hass.config.time_zone;
+    let hour12;
+    if (loc.time_format === '12') hour12 = true;
+    else if (loc.time_format === '24') hour12 = false;
+    try {
+      const date = new Intl.DateTimeFormat(lang, { ...opts, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).format(now);
+      const time = new Intl.DateTimeFormat(lang, { ...opts, hour: 'numeric', minute: '2-digit', hour12 }).format(now)
+        .replace(/\s?([AP])\.?M\.?/i, (m, ap) => ` ${ap.toLowerCase()}m`);
+      return { date, time };
+    } catch (e) {
+      return { date: now.toDateString(), time: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) };
+    }
+  }
+
+  _tickClock() {
+    const r = this.shadowRoot;
+    const d = r.querySelector('.date');
+    const t = r.querySelector('.time');
+    if (!d || !t) return;
+    const p = this._dateParts();
+    d.textContent = p.date;
+    t.textContent = p.time;
+  }
+
+  // ---------- rendering ----------
+
+  _render() {
+    if (!this._config) return;
+    const c = this._config;
+    let screen;
+    let blue = false;
+    const s = this._stateObj;
+    if (!this._hass) {
+      screen = '<div class="msg"><div class="t1">Starting…</div></div>';
+    } else if (!s) {
+      screen = `<div class="msg"><div class="t1">Thermostat not found</div><div class="t2">${esc(c.entity)}</div></div>`;
+    } else if (s.state === 'unavailable' || s.state === 'unknown') {
+      screen = `<div class="msg"><div class="t1">Thermostat unavailable</div><div class="t2">${esc(c.entity)} is ${esc(s.state)}</div></div>`;
+    } else if (this._screen === 'clean') {
+      screen = this._cleanScreen();
+    } else {
+      switch (this._screen) {
+        case 'system': screen = this._systemScreen(); blue = true; break;
+        case 'fan': screen = this._fanScreen(); blue = true; break;
+        case 'menu': screen = this._menuScreen(); blue = true; break;
+        case 'preset': screen = this._optionScreen('menu', 'preset_mode', this._attrs.preset_modes || [], null, 'preset'); blue = true; break;
+        case 'swing': screen = this._optionScreen('menu', 'swing_mode', this._attrs.swing_modes || [], null, 'swing'); blue = true; break;
+        case 'humidity': screen = this._humidityScreen(); blue = true; break;
+        case 'status': screen = this._statusScreen(); blue = true; break;
+        default: screen = this._homeScreen();
+      }
+      if (this._help) screen += this._helpOverlay();
+    }
+    const cls = `screen${blue ? ' blue' : ''}${this._screen === 'clean' ? ' clean' : ''}`;
+    const lcd = `<div class="${cls}" part="screen">${screen}</div>`;
+    const body = c.show_bezel === false
+      ? `<ha-card class="bare"><div class="wrap">${lcd}</div></ha-card>`
+      : `<ha-card><div class="wrap"><div class="device" part="device">
+          <div class="logo"><div class="word">${esc(c.logo_text ?? 'ComfortNet')}${WAVES}</div><div class="sub">CONTROL SYSTEM</div></div>
+          <div class="bezel"><div class="glass">${lcd}</div></div>
+          ${c.name ? `<div class="devname">${esc(c.name)}</div>` : ''}
+        </div></div></ha-card>`;
+
+    // keep keyboard focus across the re-render
+    const active = this.shadowRoot.activeElement;
+    const focusKey = active?.dataset?.action ? `${active.dataset.action}|${active.dataset.arg ?? ''}` : null;
+    this.shadowRoot.innerHTML = `<style>${CSS}</style>${body}`;
+    if (focusKey) {
+      const [a, g] = focusKey.split('|');
+      const el = [...this.shadowRoot.querySelectorAll(`[data-action="${a}"]`)].find((n) => (n.dataset.arg ?? '') === g);
+      el?.focus();
+    }
+    this._dirty = false;
+  }
+
+  _tabs(active) {
+    const tab = (id, label) => `<button class="tab${active === id ? ' active' : ''}" data-action="tab" data-arg="${id}">${label}</button>`;
+    return `<div class="tabs" role="tablist">${tab('home', 'HOME')}${tab('fan', 'FAN')}${tab('system', 'SYSTEM')}${tab('menu', 'MENU')}</div>`;
+  }
+
+  _homeScreen() {
+    const a = this._attrs;
+    const { date, time } = this._dateParts();
+    const out = this._outdoor();
+    const indoor = this._fmtIndoor(a.current_temperature);
+    const hum = num(a.current_humidity);
+    let outdoor = '';
+    if (out) {
+      const parts = [];
+      parts.push(out.t !== null ? `<b>${Math.round(out.t)}°</b>` : '<b>--°</b>');
+      if (out.h !== null) parts.push(`<b>${Math.round(out.h)}%</b> Humidity`);
+      outdoor = `<div class="sec"><div class="lbl">OUTDOOR</div><div class="val">${parts.join('/ ')}</div></div>`;
+    }
+    const preset = this._presetLine();
+    const canPreset = this._hasPresets();
+    return `${this._tabs('home')}
+      <div class="home">
+        <div class="panel">
+          <div class="left">
+            <div><div class="date">${esc(date)}</div><div class="time">${esc(time)}</div></div>
+            <div class="spacer"></div>
+            ${outdoor}
+            <div class="sec"><div class="lbl">STATUS</div><div class="val"><b>${esc(this._statusText())}</b></div></div>
+          </div>
+          <div class="center">
+            <div class="lbl">INDOOR</div>
+            ${indoor !== null
+    ? `<div class="big">${esc(indoor)}<span class="deg">°</span></div>`
+    : '<div class="big dim">--</div>'}
+            ${hum !== null ? `<div class="hum"><b>${Math.round(hum)}%</b> Humidity</div>` : ''}
+            ${CLOUD}
+            <button class="sched" data-action="screen" data-arg="preset" ${canPreset ? '' : 'disabled'}
+              aria-label="Schedule and hold">${esc(preset)}</button>
+          </div>
+        </div>
+        <div class="right">${this._setpointColumn()}</div>
+      </div>`;
+  }
+
+  _setpointColumn() {
+    const m = this._model();
+    const sup = '<sup>°</sup>';
+    const p = this._pending;
+    const isPend = (k) => (p && p[k] !== undefined ? ' pending' : '');
+    let mid;
+    if (m.kind === 'dual') {
+      const lo = this._value('target_temp_low');
+      const hi = this._value('target_temp_high');
+      mid = `<div class="chips">
+        <button class="chip heat${this._sel === 'low' ? ' sel' : ''}" data-action="sel" data-arg="low" aria-label="Heat setting">
+          <div class="lbl">HEAT</div><div class="sp${isPend('target_temp_low')}" data-sp="target_temp_low">${this._fmtTemp(lo)}${sup}</div></button>
+        <button class="chip cool${this._sel === 'high' ? ' sel' : ''}" data-action="sel" data-arg="high" aria-label="Cool setting">
+          <div class="lbl">COOL</div><div class="sp${isPend('target_temp_high')}" data-sp="target_temp_high">${this._fmtTemp(hi)}${sup}</div></button>
+      </div>`;
+    } else if (m.kind === 'single') {
+      mid = `<div class="setto"><div class="lbl">SET TO</div>
+        <div class="sp${isPend(m.key)}" data-sp="${m.key}">${this._fmtTemp(this._value(m.key))}${sup}</div></div>`;
+    } else {
+      mid = '<div class="setto"><div class="lbl">SET TO</div><div class="sp">--</div></div>';
+    }
+    const dis = m.kind === 'none' ? 'disabled' : '';
+    return `<button class="round" data-action="up" data-hold aria-label="Raise setting" ${dis}>${TRI_UP}</button>
+      ${mid}
+      <button class="round" data-action="down" data-hold aria-label="Lower setting" ${dis}>${TRI_DOWN}</button>`;
+  }
+
+  _list(items) {
+    const total = items.length;
+    const maxScroll = Math.max(0, Math.ceil(total / PAGE) * PAGE - PAGE);
+    this._scroll = clamp(this._scroll, 0, maxScroll);
+    const page = items.slice(this._scroll, this._scroll + PAGE);
+    let rows = page.map((it) => `<button class="item${it.sel ? ' sel' : ''}" data-action="${it.action}" data-arg="${esc(it.arg)}"
+      ${it.sel ? 'aria-pressed="true"' : ''}>${esc(it.label)}</button>`).join('');
+    for (let i = page.length; i < PAGE; i += 1) rows += '<div class="item empty"></div>';
+    return `<div class="list">${rows}</div>
+      <div class="pill">
+        <button class="wht" data-action="scroll" data-arg="-1" aria-label="Previous items" ${this._scroll > 0 ? '' : 'disabled'}>${TRI_UP}</button>
+        <button class="wht" data-action="scroll" data-arg="1" aria-label="More items" ${this._scroll < maxScroll ? '' : 'disabled'}>${TRI_DOWN}</button>
+      </div>`;
+  }
+
+  _bar(buttons) {
+    return `<div class="bar">${buttons.map((b) => (b
+      ? `<button class="btn ${b.cls}" data-action="${b.action}">${b.label}</button>`
+      : '<span class="btn spacer"></span>')).join('')}</div>`;
+  }
+
+  _optionScreen(tab, attr, options, labels, helpKey) {
+    const current = this._choice ?? this._attrs[attr];
+    const items = options.map((o) => ({
+      label: this._label(attr, o, labels), action: 'choose', arg: o, sel: o === current,
+    }));
+    const body = items.length
+      ? this._list(items)
+      : '<div class="note">Not available on this thermostat</div>';
+    this._helpKey = helpKey;
+    return `${this._tabs(tab)}<div class="body">${body}</div>
+      ${this._bar([{ cls: 'red', label: 'Cancel', action: 'cancel' }, { cls: 'yellow', label: 'Help', action: 'help' },
+    null, { cls: 'green', label: 'Done', action: 'done' }])}`;
+  }
+
+  _systemScreen() {
+    const modes = [...(this._attrs.hvac_modes || [])];
+    modes.sort((x, y) => {
+      const ix = MODE_ORDER.indexOf(x); const iy = MODE_ORDER.indexOf(y);
+      return (ix < 0 ? 99 : ix) - (iy < 0 ? 99 : iy);
+    });
+    const current = this._choice ?? this._stateObj.state;
+    const items = modes.map((m) => ({ label: this._label('hvac_mode', m, MODE_LABELS), action: 'choose', arg: m, sel: m === current }));
+    this._helpKey = 'system';
+    return `${this._tabs('system')}<div class="body">${this._list(items)}</div>
+      ${this._bar([{ cls: 'red', label: 'Cancel', action: 'cancel' }, { cls: 'yellow', label: 'Help', action: 'help' },
+    null, { cls: 'green', label: 'Done', action: 'done' }])}`;
+  }
+
+  _fanScreen() {
+    return this._optionScreen('fan', 'fan_mode', this._attrs.fan_modes || [], FAN_LABELS, 'fan');
+  }
+
+  _menuItems() {
+    const a = this._attrs;
+    const items = [];
+    if (this._hasPresets()) {
+      const lower = a.preset_modes.map((p) => String(p).toLowerCase());
+      const label = lower.includes('hold') || lower.includes('schedule') ? 'Schedule / Hold' : 'Presets';
+      items.push({ label, action: 'screen', arg: 'preset' });
+    }
+    if (this._hasHumidity()) items.push({ label: 'Humidity', action: 'screen', arg: 'humidity' });
+    if ((a.swing_modes || []).length) items.push({ label: 'Air Direction', action: 'screen', arg: 'swing' });
+    items.push({ label: 'Equipment Status', action: 'screen', arg: 'status' });
+    items.push({ label: 'Clean Screen', action: 'screen', arg: 'clean' });
+    items.push({ label: 'History / More Info', action: 'screen', arg: 'moreinfo' });
+    return items;
+  }
+
+  _menuScreen() {
+    this._helpKey = 'menu';
+    return `${this._tabs('menu')}<div class="body">${this._list(this._menuItems())}</div>
+      ${this._bar([null, { cls: 'yellow', label: 'Help', action: 'help' }, null, { cls: 'green', label: 'Done', action: 'cancel' }])}`;
+  }
+
+  _humRange() {
+    const a = this._attrs;
+    return { min: num(a.min_humidity) ?? 30, max: num(a.max_humidity) ?? 99 };
+  }
+
+  _humidityScreen() {
+    const a = this._attrs;
+    const { min, max } = this._humRange();
+    const target = this._humChoice ?? num(a.humidity);
+    const cur = num(a.current_humidity);
+    const pct = target === null ? 50 : ((target - min) / Math.max(1, max - min)) * 100;
+    this._helpKey = 'humidity';
+    return `<div class="dtitle">Humidity Settings</div>
+      <div class="dbody">
+        <div class="zones"><div class="zone dry">Dry</div><div class="zone ok">Comfort Zone</div><div class="zone wet">Wet</div>
+          <div class="marker" style="left:${clamp(pct, 2, 98)}%"></div></div>
+        <div class="adj">
+          <button class="sq" data-action="hum" data-arg="-1" data-hold aria-label="Lower humidity" ${target === null || target <= min ? 'disabled' : ''}>${TRI_LEFT}</button>
+          <div class="adjval">${target === null ? '--' : `${Math.round(target)}%`}</div>
+          <button class="sq" data-action="hum" data-arg="1" data-hold aria-label="Raise humidity" ${target === null || target >= max ? 'disabled' : ''}>${TRI_RIGHT}</button>
+        </div>
+        <div class="line">Indoor Humidity: ${cur === null ? '--' : `${Math.round(cur)}%`}</div>
+        <div class="row2"><div class="sec"><div class="lbl">STATUS</div><div class="val"><b>${esc(this._statusText())}</b></div></div></div>
+      </div>
+      ${this._bar([{ cls: 'red', label: 'Cancel', action: 'cancel' }, { cls: 'yellow', label: 'Help', action: 'help' },
+    null, { cls: 'green', label: 'Done', action: 'done' }])}`;
+  }
+
+  _statusLines() {
+    const s = this._stateObj;
+    const a = this._attrs;
+    const u = '°';
+    const L = [];
+    L.push(['System Mode', this._label('hvac_mode', s.state, MODE_LABELS)]);
+    L.push(['Equipment', a.hvac_action ? (ACTION_STATUS[a.hvac_action] || this._label('hvac_action', a.hvac_action)) : 'n/a']);
+    if (a.fan_mode !== undefined) L.push(['Fan', this._label('fan_mode', a.fan_mode, FAN_LABELS)]);
+    if (num(a.current_temperature) !== null) L.push(['Indoor', `${this._fmtTemp(a.current_temperature, 1)}${u}`]);
+    if (num(a.current_humidity) !== null) L.push(['Indoor Humidity', `${Math.round(a.current_humidity)}%`]);
+    if (num(a.temperature) !== null) L.push(['Setting', `${this._fmtTemp(a.temperature)}${u}`]);
+    if (num(a.target_temp_low) !== null) L.push(['Heat Setting', `${this._fmtTemp(a.target_temp_low)}${u}`]);
+    if (num(a.target_temp_high) !== null) L.push(['Cool Setting', `${this._fmtTemp(a.target_temp_high)}${u}`]);
+    if (num(a.humidity) !== null) L.push(['Humidity Setting', `${Math.round(a.humidity)}%`]);
+    if (a.preset_mode !== undefined && a.preset_mode !== null) L.push(['Preset', this._label('preset_mode', a.preset_mode)]);
+    if (a.swing_mode !== undefined) L.push(['Air Direction', this._label('swing_mode', a.swing_mode)]);
+    const out = this._outdoor();
+    if (out && out.t !== null) L.push(['Outdoor', `${Math.round(out.t)}${u}${out.h !== null ? ` / ${Math.round(out.h)}%` : ''}`]);
+    if (num(a.min_temp) !== null) L.push(['Range', `${this._fmtTemp(a.min_temp)}${u} – ${this._fmtTemp(a.max_temp)}${u}`]);
+    if (s.last_changed) {
+      const d = new Date(s.last_changed);
+      L.push(['Last Change', d.toLocaleString(this._hass.locale?.language || undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })]);
+    }
+    return L;
+  }
+
+  _statusScreen() {
+    const lines = this._statusLines();
+    const maxScroll = Math.max(0, Math.ceil(lines.length / STATUS_PAGE) * STATUS_PAGE - STATUS_PAGE);
+    this._scroll = clamp(this._scroll, 0, maxScroll);
+    const page = lines.slice(this._scroll, this._scroll + STATUS_PAGE);
+    this._helpKey = 'status';
+    return `<div class="dtitle">Equipment Status</div>
+      <div class="dbody"><div class="status-wrap">
+        <div class="status">${page.map(([k, v]) => `<div><span class="k">${esc(k)}:</span> <span class="v">${esc(v)}</span></div>`).join('')}</div>
+        <div class="pill">
+          <button class="wht" data-action="scroll" data-arg="-1" aria-label="Previous lines" ${this._scroll > 0 ? '' : 'disabled'}>${TRI_UP}</button>
+          <button class="wht" data-action="scroll" data-arg="1" aria-label="More lines" ${this._scroll < maxScroll ? '' : 'disabled'}>${TRI_DOWN}</button>
+        </div>
+      </div></div>
+      ${this._bar([null, { cls: 'yellow', label: 'Help', action: 'help' }, null, { cls: 'green', label: 'Done', action: 'cancel' }])}`;
+  }
+
+  _cleanScreen() {
+    return `<div class="msg"><div class="t1">Screen locked for cleaning</div>
+      <div class="count">${this._cleanLeft}</div><div class="t2">Touches are ignored until the count reaches 0</div></div>`;
+  }
+
+  _helpOverlay() {
+    const key = this._screen === 'home' ? 'home' : this._helpKey;
+    return `<div class="overlay" role="dialog" aria-label="Help"><h2>Help</h2><p>${esc(HELP[key] || HELP.home)}</p>
+      <div class="bar"><button class="btn green" data-action="help-close">Done</button></div></div>`;
+  }
+
+  // ---------- interaction ----------
+
+  _press(el) {
+    this.shadowRoot.querySelectorAll('.pressed').forEach((n) => n.classList.remove('pressed'));
+    el?.classList.add('pressed');
+  }
+
+  _beep() {
+    if (!this._config?.beep) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this._ac = this._ac || new AC();
+      const ctx = this._ac;
+      if (ctx.state === 'suspended') ctx.resume();
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'square';
+      o.frequency.value = 2700;
+      g.gain.setValueAtTime(0.04, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.045);
+      o.connect(g).connect(ctx.destination);
+      o.start();
+      o.stop(ctx.currentTime + 0.05);
+    } catch (e) { /* no audio */ }
+  }
+
+  _touch() {
+    clearTimeout(this._idleTimer);
+    const t = num(this._config.screen_timeout);
+    if (!t || this._screen === 'home' || this._screen === 'clean') return;
+    this._idleTimer = setTimeout(() => this._go('home'), t * 1000);
+  }
+
+  _go(screen) {
+    this._screen = screen;
+    this._choice = null;
+    this._humChoice = null;
+    this._scroll = 0;
+    this._help = false;
+    this._touch();
+    this._render();
+  }
+
+  _onDown(ev) {
+    if (ev.button !== undefined && ev.button !== 0) return;
+    const el = ev.target.closest?.('[data-action]');
+    if (!el || el.disabled || this._screen === 'clean') return;
+    this._press(el);
+    this._beep();
+    if (el.dataset.hold === undefined) return;
+    ev.preventDefault();
+    try { el.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+    this._holding = true;
+    this._touch();
+    const run = () => this._holdStep(el.dataset.action, el.dataset.arg);
+    run();
+    this._stopRepeat();
+    this._repeatDelay = setTimeout(() => {
+      this._repeat = setInterval(run, 140);
+    }, 500);
+  }
+
+  _onUp() {
+    this.shadowRoot.querySelectorAll('.pressed').forEach((n) => n.classList.remove('pressed'));
+    if (!this._holding) return;
+    this._holding = false;
+    this._stopRepeat();
+    if (this._screen === 'home') this._scheduleCommit();
+    if (this._dirty) this._render();
+  }
+
+  _stopRepeat() {
+    clearTimeout(this._repeatDelay);
+    clearInterval(this._repeat);
+  }
+
+  _holdStep(action, arg) {
+    if (action === 'up') this._adjust(1);
+    else if (action === 'down') this._adjust(-1);
+    else if (action === 'hum') this._adjustHumidity(Number(arg));
+  }
+
+  _onClick(ev) {
+    const el = ev.target.closest?.('[data-action]');
+    if (!el || el.disabled || this._screen === 'clean') return;
+    // Held buttons act on pointerdown; a click with detail 0 is the keyboard.
+    if (el.dataset.hold !== undefined) {
+      if (ev.detail === 0) {
+        this._beep();
+        this._holdStep(el.dataset.action, el.dataset.arg);
+        if (this._screen === 'home') this._scheduleCommit();
+      }
+      return;
+    }
+    if (ev.detail === 0) this._beep();
+    this._touch();
+    const { action, arg } = el.dataset;
+    switch (action) {
+      case 'tab':
+        if (this._pending && !this._pendingSent) this._commit();
+        this._go(arg);
+        break;
+      case 'screen':
+        if (arg === 'moreinfo') { this._moreInfo(); break; }
+        if (arg === 'clean') { this._startClean(); break; }
+        this._go(arg);
+        break;
+      case 'choose':
+        this._choice = arg;
+        this._render();
+        break;
+      case 'sel':
+        this._sel = arg;
+        this._render();
+        break;
+      case 'scroll': {
+        const per = this._screen === 'status' ? STATUS_PAGE : PAGE;
+        this._scroll += Number(arg) * per;
+        this._render();
+        break;
+      }
+      case 'help': this._help = true; this._render(); break;
+      case 'help-close': this._help = false; this._render(); break;
+      case 'cancel': this._go('home'); break;
+      case 'done': this._done(); break;
+      default: break;
+    }
+  }
+
+  _done() {
+    const s = this._stateObj;
+    const a = this._attrs;
+    const id = this._config.entity;
+    const c = this._choice;
+    switch (this._screen) {
+      case 'system':
+        if (c && c !== s.state) this._call('set_hvac_mode', { entity_id: id, hvac_mode: c });
+        break;
+      case 'fan':
+        if (c && c !== a.fan_mode) this._call('set_fan_mode', { entity_id: id, fan_mode: c });
+        break;
+      case 'preset':
+        if (c && c !== a.preset_mode) this._call('set_preset_mode', { entity_id: id, preset_mode: c });
+        break;
+      case 'swing':
+        if (c && c !== a.swing_mode) this._call('set_swing_mode', { entity_id: id, swing_mode: c });
+        break;
+      case 'humidity':
+        if (this._humChoice !== null && this._humChoice !== num(a.humidity)) {
+          this._call('set_humidity', { entity_id: id, humidity: this._humChoice });
+        }
+        break;
+      default: break;
+    }
+    this._go('home');
+  }
+
+  _adjust(dir) {
+    const m = this._model();
+    if (m.kind === 'none') return;
+    const a = this._attrs;
+    const key = m.kind === 'dual' ? (this._sel === 'high' ? 'target_temp_high' : 'target_temp_low') : m.key;
+    const min = num(a.min_temp);
+    const max = num(a.max_temp);
+    const cur = this._value(key);
+    if (cur === null) return;
+    const v = clamp(this._round(cur + dir * this._step()), min, max);
+    const p = { ...(this._pending || {}) };
+    p[key] = v;
+    if (m.range) {
+      // Keep heat below cool by the dead band, pushing the other one along.
+      const db = this._deadband();
+      let lo = p.target_temp_low ?? this._value('target_temp_low');
+      let hi = p.target_temp_high ?? this._value('target_temp_high');
+      if (hi - lo < db) {
+        if (key === 'target_temp_low') { hi = clamp(this._round(lo + db), min, max); lo = Math.min(lo, hi - db); }
+        else { lo = clamp(this._round(hi - db), min, max); hi = Math.max(hi, lo + db); }
+      }
+      p.target_temp_low = lo;
+      p.target_temp_high = hi;
+    }
+    this._pending = p;
+    this._pendingSent = false;
+    clearTimeout(this._commitTimer);
+    this._paintSetpoints();
+  }
+
+  // Update the set point text without rebuilding the screen (keeps the held button alive).
+  _paintSetpoints() {
+    this.shadowRoot.querySelectorAll('[data-sp]').forEach((n) => {
+      const k = n.dataset.sp;
+      n.innerHTML = `${this._fmtTemp(this._value(k))}<sup>°</sup>`;
+      n.classList.toggle('pending', !!(this._pending && this._pending[k] !== undefined));
+    });
+  }
+
+  _scheduleCommit() {
+    clearTimeout(this._commitTimer);
+    if (!this._pending || this._pendingSent) return;
+    this._commitTimer = setTimeout(() => this._commit(), COMMIT_DELAY);
+  }
+
+  _commit() {
+    clearTimeout(this._commitTimer);
+    const p = this._pending;
+    if (!p || !this._hass) return;
+    const a = this._attrs;
+    const data = { entity_id: this._config.entity };
+    if (p.temperature !== undefined) data.temperature = p.temperature;
+    if (p.target_temp_low !== undefined || p.target_temp_high !== undefined) {
+      data.target_temp_low = p.target_temp_low ?? num(a.target_temp_low);
+      data.target_temp_high = p.target_temp_high ?? num(a.target_temp_high);
+    }
+    this._pendingSent = true;
+    this._call('set_temperature', data, () => { this._pending = null; this._render(); });
+    setTimeout(() => {
+      if (this._pending === p) { this._pending = null; this._render(); }
+    }, PENDING_TIMEOUT);
+  }
+
+  _reconcilePending() {
+    const p = this._pending;
+    if (!p || !this._pendingSent) return;
+    const a = this._attrs;
+    const same = Object.keys(p).every((k) => num(a[k]) !== null && Math.abs(num(a[k]) - p[k]) < 0.01);
+    if (same) this._pending = null;
+  }
+
+  _adjustHumidity(dir) {
+    const { min, max } = this._humRange();
+    const cur = this._humChoice ?? num(this._attrs.humidity);
+    if (cur === null) return;
+    this._humChoice = clamp(Math.round(cur + dir), min, max);
+    // Repaint just the value and marker so a held arrow keeps working.
+    const r = this.shadowRoot;
+    const val = r.querySelector('.adjval');
+    const mk = r.querySelector('.marker');
+    if (val) val.textContent = `${this._humChoice}%`;
+    if (mk) mk.style.left = `${clamp(((this._humChoice - min) / Math.max(1, max - min)) * 100, 2, 98)}%`;
+    r.querySelectorAll('.sq').forEach((b) => {
+      const d = Number(b.dataset.arg);
+      b.disabled = (d < 0 && this._humChoice <= min) || (d > 0 && this._humChoice >= max);
+    });
+  }
+
+  _call(service, data, onError) {
+    if (!this._hass) return;
+    Promise.resolve(this._hass.callService('climate', service, data)).catch((err) => {
+      this.dispatchEvent(new CustomEvent('hass-notification', {
+        bubbles: true, composed: true, detail: { message: `Thermostat: ${err?.message || err}` },
+      }));
+      if (onError) onError(err);
+    });
+  }
+
+  _moreInfo() {
+    this.dispatchEvent(new CustomEvent('hass-more-info', {
+      bubbles: true, composed: true, detail: { entityId: this._config.entity },
+    }));
+  }
+
+  _startClean() {
+    this._screen = 'clean';
+    this._help = false;
+    this._cleanLeft = CLEAN_SECONDS;
+    clearTimeout(this._idleTimer);
+    clearInterval(this._cleanTimer);
+    this._render();
+    this._cleanTimer = setInterval(() => {
+      this._cleanLeft -= 1;
+      if (this._cleanLeft <= 0) {
+        clearInterval(this._cleanTimer);
+        this._go('home');
+        return;
+      }
+      const n = this.shadowRoot.querySelector('.count');
+      if (n) n.textContent = this._cleanLeft;
+    }, 1000);
+  }
+}
+
+// ---------- visual editor ----------
+
+const EDITOR_SCHEMA = [
+  { name: 'entity', required: true, selector: { entity: { domain: 'climate' } } },
+  { name: 'name', selector: { text: {} } },
+  { name: 'outdoor_temperature_entity', selector: { entity: { domain: 'sensor', device_class: 'temperature' } } },
+  { name: 'outdoor_humidity_entity', selector: { entity: { domain: 'sensor', device_class: 'humidity' } } },
+  { name: 'weather_entity', selector: { entity: { domain: 'weather' } } },
+  { name: 'show_bezel', selector: { boolean: {} } },
+  { name: 'beep', selector: { boolean: {} } },
+  { name: 'deadband', selector: { number: { min: 0, max: 10, step: 0.5, mode: 'box' } } },
+  { name: 'screen_timeout', selector: { number: { min: 0, max: 600, step: 5, mode: 'box', unit_of_measurement: 's' } } },
+];
+const EDITOR_LABELS = {
+  entity: 'Thermostat (climate entity)',
+  name: 'Name under the screen (optional)',
+  outdoor_temperature_entity: 'Outdoor temperature sensor (optional)',
+  outdoor_humidity_entity: 'Outdoor humidity sensor (optional)',
+  weather_entity: 'Weather entity for outdoor readings (optional)',
+  show_bezel: 'Show the white thermostat housing',
+  beep: 'Beep on touch',
+  deadband: 'Minimum gap between heat and cool settings (default 2 °F / 1 °C)',
+  screen_timeout: 'Return to the home screen after (0 = never)',
+};
+
+class ComfortNetCtk04CardEditor extends HTMLElement {
+  setConfig(config) {
+    this._config = config;
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  async _ensureForm() {
+    if (customElements.get('ha-form') || this._loading) return;
+    this._loading = true;
+    try {
+      const helpers = await window.loadCardHelpers?.();
+      const card = await helpers?.createCardElement({ type: 'entities', entities: [] });
+      await card?.constructor?.getConfigElement?.();
+    } catch (e) { /* ha-form normally loads with the editor anyway */ }
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    if (!this._form) {
+      this._ensureForm();
+      this._form = document.createElement('ha-form');
+      this._form.computeLabel = (s) => EDITOR_LABELS[s.name] || s.name;
+      this._form.addEventListener('value-changed', (ev) => {
+        ev.stopPropagation();
+        const cfg = { ...this._config, ...ev.detail.value };
+        Object.keys(cfg).forEach((k) => { if (cfg[k] === '' || cfg[k] === null || cfg[k] === undefined) delete cfg[k]; });
+        this._config = cfg;
+        this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: cfg }, bubbles: true, composed: true }));
+      });
+      this.appendChild(this._form);
+    }
+    this._form.hass = this._hass;
+    this._form.schema = EDITOR_SCHEMA;
+    this._form.data = { show_bezel: true, beep: false, screen_timeout: 60, ...this._config };
+  }
+}
+
+if (!customElements.get(CARD_TAG)) customElements.define(CARD_TAG, ComfortNetCtk04Card);
+if (!customElements.get(EDITOR_TAG)) customElements.define(EDITOR_TAG, ComfortNetCtk04CardEditor);
+
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === CARD_TAG)) {
+  window.customCards.push({
+    type: CARD_TAG,
+    name: 'ComfortNet CTK04 Thermostat',
+    description: 'A thermostat card that looks and works like the ComfortNet CTK04 touchscreen.',
+    preview: true,
+    documentationURL: 'https://github.com/smurf12345/comfortnet-ctk04-card',
+  });
+}
+
+console.info(`%c COMFORTNET-CTK04-CARD %c v${CARD_VERSION} `,
+  'color:#fff;background:#1240c4;font-weight:700', 'color:#1240c4;background:#fff');

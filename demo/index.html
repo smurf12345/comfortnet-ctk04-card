@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ComfortNet CTK04 Card demo</title>
+<style>
+  body { margin: 0; padding: 24px; background: #e8eaed; font-family: system-ui, sans-serif; color: #222; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 0 0 18px; font-size: 13px; color: #555; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 24px; align-items: start; }
+  .grid h2 { font-size: 14px; margin: 0 0 8px; }
+  ha-card { display: block; background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+  #log { margin-top: 24px; font: 12px/1.5 ui-monospace, monospace; background: #fff; padding: 12px; border-radius: 8px; max-height: 200px; overflow: auto; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>ComfortNet CTK04 Card</h1>
+<p>A mock Home Assistant feeds these cards. Service calls are logged below and the mock state follows them after 400 ms.</p>
+<div class="grid">
+  <div><h2>Like the ComfortNet Bridge entity (heat/cool range, Hold/Schedule presets)</h2><div id="c1"></div></div>
+  <div><h2>Every climate feature, no housing</h2><div id="c2"></div></div>
+</div>
+<div id="log"></div>
+<script src="../dist/comfortnet-ctk04-card.js"></script>
+<script>
+  const now = new Date().toISOString();
+  const st = (entity_id, state, attributes) => ({ entity_id, state, attributes, last_changed: now, last_updated: now });
+  let states = {
+    'climate.comfortnet_bridge': st('climate.comfortnet_bridge', 'heat', {
+      hvac_modes: ['off', 'heat', 'cool', 'heat_cool'], min_temp: 45, max_temp: 90, target_temp_step: 1,
+      current_temperature: 71.6, current_humidity: 41, target_temp_low: 68, target_temp_high: 75,
+      hvac_action: 'heating', preset_modes: ['Hold', 'Schedule'], preset_mode: 'Schedule',
+      friendly_name: 'Thermostat', supported_features: 2 + 16,
+    }),
+    'climate.full': st('climate.full', 'heat_cool', {
+      hvac_modes: ['off', 'heat', 'cool', 'heat_cool', 'auto', 'dry', 'fan_only'], min_temp: 45, max_temp: 90,
+      current_temperature: 72.2, current_humidity: 45, target_temp_low: 68, target_temp_high: 76,
+      hvac_action: 'idle', fan_modes: ['auto', 'on', 'circulate'], fan_mode: 'auto',
+      preset_modes: ['none', 'home', 'away', 'sleep', 'eco', 'boost'], preset_mode: 'home',
+      swing_modes: ['off', 'vertical', 'horizontal', 'both'], swing_mode: 'off',
+      humidity: 50, min_humidity: 30, max_humidity: 70,
+      friendly_name: 'Upstairs', supported_features: 2 + 4 + 8 + 16 + 32,
+    }),
+    'sensor.outdoor_temperature': st('sensor.outdoor_temperature', '38.4', { unit_of_measurement: '°F', device_class: 'temperature' }),
+    'sensor.outdoor_humidity': st('sensor.outdoor_humidity', '62', { unit_of_measurement: '%', device_class: 'humidity' }),
+  };
+  const log = (m) => { const el = document.getElementById('log'); el.textContent = `${new Date().toLocaleTimeString()}  ${m}\n` + el.textContent; };
+  const cards = [];
+  const hass = () => ({
+    states, language: 'en', locale: { language: 'en-US', time_format: 'language' },
+    config: { unit_system: { temperature: '°F' }, time_zone: 'America/New_York' },
+    callService: (domain, service, data) => {
+      log(`${domain}.${service} ${JSON.stringify(data)}`);
+      return new Promise((resolve) => setTimeout(() => {
+        const cur = states[data.entity_id];
+        const a = { ...cur.attributes };
+        let s = cur.state;
+        if (service === 'set_temperature') Object.assign(a, ...['temperature', 'target_temp_low', 'target_temp_high'].filter((k) => k in data).map((k) => ({ [k]: data[k] })));
+        if (service === 'set_hvac_mode') s = data.hvac_mode;
+        if (service === 'set_fan_mode') a.fan_mode = data.fan_mode;
+        if (service === 'set_preset_mode') a.preset_mode = data.preset_mode;
+        if (service === 'set_swing_mode') a.swing_mode = data.swing_mode;
+        if (service === 'set_humidity') a.humidity = data.humidity;
+        if (s === 'off') a.hvac_action = 'off';
+        else if (s === 'cool') a.hvac_action = a.current_temperature > a.target_temp_high ? 'cooling' : 'idle';
+        else if (s === 'heat') a.hvac_action = a.current_temperature < a.target_temp_low ? 'heating' : 'idle';
+        states = { ...states, [data.entity_id]: { ...cur, state: s, attributes: a, last_changed: new Date().toISOString() } };
+        const h = hass();
+        cards.forEach((c) => { c.hass = h; });
+        resolve();
+      }, 400));
+    },
+  });
+  const make = (host, config) => {
+    const c = document.createElement('comfortnet-ctk04-card');
+    c.setConfig({ type: 'custom:comfortnet-ctk04-card', ...config });
+    c.hass = hass();
+    document.getElementById(host).appendChild(c);
+    cards.push(c);
+    return c;
+  };
+  window.card1 = make('c1', { entity: 'climate.comfortnet_bridge', name: 'Hallway', beep: true,
+    outdoor_temperature_entity: 'sensor.outdoor_temperature', outdoor_humidity_entity: 'sensor.outdoor_humidity' });
+  window.card2 = make('c2', { entity: 'climate.full', show_bezel: false, outdoor_temperature_entity: 'sensor.outdoor_temperature' });
+  window.addEventListener('hass-more-info', (e) => log(`more-info ${e.detail.entityId}`));
+  window.addEventListener('hass-notification', (e) => log(`toast ${e.detail.message}`));
+</script>
+</body>
+</html>

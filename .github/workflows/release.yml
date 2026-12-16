@@ -1,0 +1,62 @@
+# Publishes a GitHub release on every push to main that changes the card.
+#
+# Versions follow Home Assistant's calendar scheme, YEAR.MONTH.PATCH
+# (https://developers.home-assistant.io/docs/core/development/versioning/):
+# the first release in a month is YEAR.MONTH.0, and each later one that
+# month bumps PATCH. Tags have no "v" prefix, as in Home Assistant.
+#
+# HACS shows the release tag as the installed/available version and
+# downloads the stamped comfortnet-ctk04-card.js attached to the release.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'dist/**'
+      - 'hacs.json'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Work out the next version
+        id: version
+        run: |
+          year=$(date -u +%Y)
+          month=$(date -u +%-m)
+          last=$(git tag -l "${year}.${month}.*" \
+            | sed -n "s/^${year}\.${month}\.\([0-9]\+\)$/\1/p" \
+            | sort -n | tail -1)
+          if [ -z "$last" ]; then patch=0; else patch=$((last + 1)); fi
+          echo "version=${year}.${month}.${patch}" >> "$GITHUB_OUTPUT"
+
+      - name: Stamp the version into the card
+        run: |
+          mkdir -p build
+          sed "s/^const CARD_VERSION = '.*';/const CARD_VERSION = '${{ steps.version.outputs.version }}';/" \
+            dist/comfortnet-ctk04-card.js > build/comfortnet-ctk04-card.js
+          grep -q "const CARD_VERSION = '${{ steps.version.outputs.version }}';" build/comfortnet-ctk04-card.js
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.version.outputs.version }}" \
+            build/comfortnet-ctk04-card.js \
+            --target "$GITHUB_SHA" \
+            --title "${{ steps.version.outputs.version }}" \
+            --generate-notes

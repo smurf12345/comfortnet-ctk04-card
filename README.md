@@ -28,7 +28,7 @@ For an entity with a heat/cool range, such as ComfortNet Bridge, the arrows chan
 
 **HACS:** add this repository as a custom repository (type *Dashboard*), install it, and reload the browser.
 
-**By hand:** copy `dist/comfortnet-ctk04-card.js` to `/config/www/`. Then go to *Settings → Dashboards → ⋮ → Resources* and add `/local/comfortnet-ctk04-card.js` as a *JavaScript module*.
+**By hand:** download `comfortnet-ctk04-card.js` from the latest [release](https://github.com/smurf12345/comfortnet-ctk04-card/releases/latest) and copy it to `/config/www/`. Then go to *Settings → Dashboards → ⋮ → Resources* and add `/local/comfortnet-ctk04-card.js` as a *JavaScript module*.
 
 ## Configure
 
@@ -53,3 +53,7 @@ You can change the theme with the card-mod or theme variables `--ctk-max-width` 
 ## Note
 
 This is an independent project. It is not affiliated with or endorsed by Goodman, Amana, Daikin or Honeywell. ComfortNet is a trademark of its owner.
+
+## Versions
+
+Releases use Home Assistant's calendar scheme, `YEAR.MONTH.PATCH` (for example `2026.12.0`, then `2026.12.1`). Every push to `main` that changes `dist/` or `hacs.json` publishes the next one automatically (see `.github/workflows/release.yml`), and HACS offers it as an update. The version is shown in the browser console when the card loads; a copy taken straight from `main` reports `dev`.

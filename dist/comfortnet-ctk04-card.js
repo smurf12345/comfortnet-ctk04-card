@@ -10,7 +10,7 @@
  * as a dashboard resource (type: module), or install it with HACS.
  */
 
-const CARD_VERSION = '0.1.0';
+const CARD_VERSION = 'dev'; // replaced with YEAR.MONTH.PATCH by the release workflow
 const CARD_TAG = 'comfortnet-ctk04-card';
 const EDITOR_TAG = 'comfortnet-ctk04-card-editor';
 

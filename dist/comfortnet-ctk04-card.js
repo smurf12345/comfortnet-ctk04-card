@@ -47,6 +47,24 @@ const PRESET_LINES = {
   temporary_hold: 'temporary hold', vacation: 'vacation hold',
 };
 
+// The two humidity screens. Each is backed by the entity its config key names:
+// a number, input_number or humidifier (writable) or a sensor (shown only).
+// Humidification falls back to the climate entity's own target humidity.
+// switchKey optionally names a switch or input_boolean for Auto / Off.
+// range is used when the entity reports none; split is where the bar's two
+// colours meet, as a share of that range.
+const HUM_SCREENS = {
+  dehum: {
+    title: 'Dehumidification', key: 'dehumidification_entity', switchKey: 'dehumidification_switch',
+    zones: [['ok', 'Comfort Zone'], ['wet', 'Wet']], range: [35, 80], active: 'dehumidifying',
+  },
+  hum: {
+    title: 'Humidification', key: 'humidification_entity', switchKey: 'humidification_switch',
+    zones: [['dry', 'Dry'], ['ok', 'Comfort Zone']], range: [10, 55], active: 'humidifying',
+  },
+};
+const HUM_ACTIONS = { humidifying: 'humidifying', drying: 'dehumidifying', idle: 'idle', off: 'off' };
+
 // Thermostat models the card can draw. Only the CTK04 is drawn today; the
 // others are listed so the editor and configs can already name them, and they
 // show the CTK04 until they get their own look. To add one, give it
@@ -106,7 +124,10 @@ const HELP = {
   menu: 'Touch an item to open it. Use the arrows to see more items.',
   preset: 'Choose a schedule or hold setting, then touch Done.',
   swing: 'Choose an air direction setting, then touch Done.',
-  humidity: 'Touch ◀ or ▶ to set the humidity you want. Touch Done to save.',
+  dehum: 'Touch ◀ or ▶ to set the most humidity you want; above it the system dehumidifies. '
+    + 'Auto turns dehumidifying on, Off turns it off. Touch Done to save. More Settings opens the device in Home Assistant.',
+  hum: 'Touch ◀ or ▶ to set the least humidity you want; below it the humidifier runs. '
+    + 'Auto turns humidifying on, Off turns it off. Touch Done to save. More Settings opens the device in Home Assistant.',
   status: 'Shows what the system is doing right now.',
 };
 
@@ -332,11 +353,26 @@ button:focus-visible { outline: .5cqw solid #ffd54a; outline-offset: .3cqw; }
 .dbody { flex: 1; display: flex; flex-direction: column; gap: 1.3cqw; padding: 0 1.8cqw 1.4cqw; min-height: 0; }
 .zones { position: relative; display: flex; gap: .8cqw; height: 5cqw; flex: 0 0 auto; }
 .zone { flex: 1; display: grid; place-items: center; font-weight: 700; font-size: 3.2cqw; }
-.zone.dry { background: #f39a1d; } .zone.ok { background: #69c22a; flex: 1.3; } .zone.wet { background: #16b1ea; }
-.marker { position: absolute; bottom: -1.3cqw; width: 0; height: 0; transform: translateX(-50%);
-  border-left: 1.4cqw solid transparent; border-right: 1.4cqw solid transparent; border-bottom: 1.6cqw solid #fff; }
+.zone.dry { background: #f39a1d; } .zone.ok { background: #69c22a; } .zone.wet { background: #16b1ea; }
 .adj { display: flex; align-items: center; justify-content: space-between; gap: 1.5cqw; flex: 0 0 auto;
   border: .3cqw solid #d9e5ff; padding: .8cqw; }
+.rail { position: relative; flex: 1; align-self: stretch; }
+/* the setting, in a box that hangs from the zone bar with a point into it */
+.hmark { position: absolute; top: -1.6cqw; bottom: -.4cqw; transform: translateX(-50%); display: flex; }
+.hmark::before { content: ""; position: absolute; left: 50%; top: -3.6cqw; transform: translateX(-50%);
+  border-left: 3cqw solid transparent; border-right: 3cqw solid transparent; border-bottom: 3.9cqw solid #fff; }
+.hmark::after { content: ""; position: absolute; left: 50%; top: -2.95cqw; transform: translateX(-50%);
+  border-left: 2.55cqw solid transparent; border-right: 2.55cqw solid transparent; border-bottom: 3.3cqw solid #1846d4; }
+.hpick { display: flex; flex-direction: column; gap: 1.3cqw; flex: 0 0 auto; }
+.hmark .adjval { display: grid; place-items: center; background: #1846d4; border-top-color: #fff; }
+.setting { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 1cqw; }
+.shead { font-weight: 700; font-size: 3.5cqw; }
+.sbtns { display: flex; gap: 2.4cqw; }
+.opt { width: 22cqw; height: 8cqw; border-radius: 1cqw; border: .3cqw solid #e6edfa; background: rgba(8,30,110,.25);
+  color: #fff; font-weight: 700; font-size: 3.6cqw; padding: 0; transition: transform .06s, filter .06s; }
+.opt.sel { background: linear-gradient(180deg, #ffffff, #e4ebfb); color: #1240c4; border-color: #fff; }
+.opt:disabled { opacity: .45; } .opt.sel:disabled { opacity: .8; }
+.btn.two { font-size: 3.2cqw; line-height: 1.05; }
 .sq { width: 7cqw; height: 6.4cqw; border: .3cqw solid #e6edfa; border-radius: .9cqw; padding: 0; display: grid; place-items: center;
   background: radial-gradient(ellipse 90% 110% at 50% 20%, #6c9be6 0%, #2558b4 50%, #0f2f72 100%);
   box-shadow: 0 .35cqw .7cqw rgba(0,0,0,.45), inset 0 .25cqw .4cqw rgba(255,255,255,.35);
@@ -450,8 +486,11 @@ const CSS_VERTICAL = `
 .v .hum-body .adj { padding: 1.4cqw; }
 .v .zones { height: 6cqw; }
 .v .zone { font-size: 2.6cqw; }
-.v .adjval { min-width: 0; flex: 1; }
-.v .row2 { align-items: flex-start; flex: 0 0 auto; }
+.v .adjval { min-width: 12cqw; padding: .2cqw 1.2cqw; }
+.v .row2 { flex-direction: column; align-items: stretch; gap: 2.4cqw; flex: 0 0 auto; }
+.v .setting { align-items: stretch; }
+.v .sbtns { gap: 1.6cqw; }
+.v .opt { flex: 1; width: auto; }
 .v .status-wrap { flex-direction: column; }
 .v .status { font-size: 3cqw; line-height: 1.55; }
 .v .overlay { inset: 4cqw 3cqw; }
@@ -471,6 +510,7 @@ class ComfortNetCtk04Card extends HTMLElement {
     this._pendingSent = false;
     this._choice = null;        // option picked on a list screen, applied on Done
     this._humChoice = null;
+    this._powerChoice = null;   // Auto (true) / Off (false) picked on a humidity screen
     this._scroll = 0;
     this._help = false;
     this._refs = [];
@@ -516,7 +556,8 @@ class ComfortNetCtk04Card extends HTMLElement {
     this._hass = hass;
     const c = this._config;
     if (!c) return;
-    const refs = [c.entity, c.outdoor_temperature_entity, c.outdoor_humidity_entity, c.weather_entity]
+    const refs = [c.entity, c.outdoor_temperature_entity, c.outdoor_humidity_entity, c.weather_entity,
+      c.dehumidification_entity, c.dehumidification_switch, c.humidification_entity, c.humidification_switch]
       .map((id) => (id ? hass.states[id] : undefined));
     const changed = refs.length !== this._refs.length || refs.some((r, i) => r !== this._refs[i]);
     if (!changed && this.shadowRoot.childElementCount) return;
@@ -687,6 +728,61 @@ class ComfortNetCtk04Card extends HTMLElement {
     return (this._features() & FEAT.TARGET_HUMIDITY) !== 0 || num(this._attrs.humidity) !== null;
   }
 
+  // The entity behind a humidity screen ('dehum' or 'hum'), or null if none:
+  // its setting, range and how to change it. readOnly: a sensor, shown only.
+  _humSource(kind) {
+    const def = HUM_SCREENS[kind];
+    const id = this._config[def.key];
+    const [lo, hi] = def.range;
+    if (id) {
+      const s = this._hass.states[id];
+      const a = s?.attributes || {};
+      const dom = id.split('.')[0];
+      if (dom === 'humidifier') {
+        return { id, value: num(a.humidity), min: num(a.min_humidity) ?? lo, max: num(a.max_humidity) ?? hi,
+          write: 'humidifier.set_humidity', field: 'humidity', action: a.action };
+      }
+      if (dom === 'number' || dom === 'input_number') {
+        return { id, value: num(s?.state), min: num(a.min) ?? lo, max: num(a.max) ?? hi,
+          write: `${dom}.set_value`, field: 'value' };
+      }
+      // A sensor: on ComfortNet a setting of 0 means not enabled.
+      return { id, value: num(s?.state), min: lo, max: hi, readOnly: true };
+    }
+    if (kind === 'hum' && this._hasHumidity()) {
+      const a = this._attrs;
+      return { id: this._config.entity, value: num(a.humidity), min: num(a.min_humidity) ?? lo,
+        max: num(a.max_humidity) ?? hi, write: 'climate.set_humidity', field: 'humidity' };
+    }
+    return null;
+  }
+
+  // What Auto / Off turns on and off: the humidifier itself, else the
+  // configured switch. A read-only sensor reports it (0 = off) but cannot change it.
+  _humPower(kind, src) {
+    if (!src) return null;
+    const dom = src.id.split('.')[0];
+    if (dom === 'humidifier') {
+      const st = this._hass.states[src.id]?.state;
+      return { id: src.id, dom, on: st === 'on' ? true : st === 'off' ? false : null };
+    }
+    const sw = this._config[HUM_SCREENS[kind].switchKey];
+    if (sw) {
+      const st = this._hass.states[sw]?.state;
+      return { id: sw, dom: sw.split('.')[0], on: st === 'on' ? true : st === 'off' ? false : null };
+    }
+    if (src.readOnly && src.value !== null) return { id: src.id, on: src.value > 0, readOnly: true };
+    return null;
+  }
+
+  _humStatus(kind, src, power) {
+    if (!src) return 'not set up';
+    if (src.action && HUM_ACTIONS[src.action]) return HUM_ACTIONS[src.action];
+    if (power && power.on === false) return 'off';
+    if (kind === 'dehum' && this._attrs.hvac_action === 'drying') return 'dehumidifying';
+    return 'idle';
+  }
+
   // ---------- clock ----------
 
   _dateParts() {
@@ -741,7 +837,7 @@ class ComfortNetCtk04Card extends HTMLElement {
         case 'menu': screen = this._menuScreen(); break;
         case 'preset': screen = this._optionScreen('menu', 'preset_mode', this._attrs.preset_modes || [], null, 'preset'); blue = true; break;
         case 'swing': screen = this._optionScreen('menu', 'swing_mode', this._attrs.swing_modes || [], null, 'swing'); blue = true; break;
-        case 'humidity': screen = this._humidityScreen(); blue = true; break;
+        case 'dehum': case 'hum': screen = this._humidityScreen(this._screen); blue = true; break;
         case 'status': screen = this._statusScreen(); blue = true; break;
         default: screen = this._homeScreen();
       }
@@ -910,7 +1006,7 @@ class ComfortNetCtk04Card extends HTMLElement {
     return `<div class="bar">${buttons.map((b) => {
       if (!b) return '<span class="btn spacer"></span>';
       if (b.note) return `<span class="barnote">${esc(b.note)}</span>`;
-      return `<button class="btn ${b.cls}" data-action="${b.action}">${b.label}</button>`;
+      return `<button class="btn ${b.cls}" data-action="${b.action}"${b.arg ? ` data-arg="${esc(b.arg)}"` : ''}>${b.label}</button>`;
     }).join('')}</div>`;
   }
 
@@ -969,7 +1065,8 @@ class ComfortNetCtk04Card extends HTMLElement {
       const label = lower.includes('hold') || lower.includes('schedule') ? 'Schedule / Hold' : 'Presets';
       items.push({ label, action: 'screen', arg: 'preset' });
     }
-    if (this._hasHumidity()) items.push({ label: 'Humidity', action: 'screen', arg: 'humidity' });
+    items.push({ label: 'Dehumidification', action: 'screen', arg: 'dehum' });
+    items.push({ label: 'Humidification', action: 'screen', arg: 'hum' });
     if ((a.swing_modes || []).length) items.push({ label: 'Air Direction', action: 'screen', arg: 'swing' });
     items.push({ label: 'Equipment Status', action: 'screen', arg: 'status' });
     items.push({ label: 'Clean Screen', action: 'screen', arg: 'clean' });
@@ -983,32 +1080,44 @@ class ComfortNetCtk04Card extends HTMLElement {
       ${this._bar([null, { cls: 'yellow', label: 'Help', action: 'help' }, null, { cls: 'green', label: 'Done', action: 'cancel' }])}`;
   }
 
-  _humRange() {
-    const a = this._attrs;
-    return { min: num(a.min_humidity) ?? 30, max: num(a.max_humidity) ?? 99 };
+  // Where a setting sits along the zone bar, kept clear of the arrows.
+  _humPct(v, min, max) {
+    return clamp(((v - min) / Math.max(1, max - min)) * 100, 9, 91);
   }
 
-  _humidityScreen() {
-    const a = this._attrs;
-    const { min, max } = this._humRange();
-    const target = this._humChoice ?? num(a.humidity);
-    const cur = num(a.current_humidity);
-    const pct = target === null ? 50 : ((target - min) / Math.max(1, max - min)) * 100;
-    this._helpKey = 'humidity';
-    return `<div class="dtitle">Humidity Settings</div>
+  _humidityScreen(kind) {
+    const def = HUM_SCREENS[kind];
+    const src = this._humSource(kind);
+    const power = this._humPower(kind, src);
+    const on = this._powerChoice ?? power?.on ?? null;
+    const target = this._humChoice ?? src?.value ?? null;
+    const fixed = !src || src.readOnly;
+    const cur = num(this._attrs.current_humidity);
+    let shown = '--';
+    if (target !== null) shown = src?.readOnly && target <= 0 ? 'Off' : `${Math.round(target)}%`;
+    const pct = target === null || !src ? 50 : this._humPct(target, src.min, src.max);
+    const lowOff = fixed || target === null || target <= src.min;
+    const highOff = fixed || target === null || target >= src.max;
+    const opt = (val, label) => `<button class="opt${on === val ? ' sel' : ''}" data-action="power" data-arg="${val ? 'on' : 'off'}"
+      ${on === val ? 'aria-pressed="true"' : ''} ${!power || power.readOnly ? 'disabled' : ''}>${label}</button>`;
+    this._helpKey = kind;
+    return `<div class="dtitle">${def.title} Settings</div>
       <div class="dbody hum-body">
-        <div class="zones"><div class="zone dry">Dry</div><div class="zone ok">Comfort Zone</div><div class="zone wet">Wet</div>
-          <div class="marker" style="left:${clamp(pct, 2, 98)}%"></div></div>
+        <div class="hpick"><div class="zones">${def.zones.map(([c, t]) => `<div class="zone ${c}">${t}</div>`).join('')}</div>
         <div class="adj">
-          <button class="sq" data-action="hum" data-arg="-1" data-hold aria-label="Lower humidity" ${target === null || target <= min ? 'disabled' : ''}>${TRI_LEFT}</button>
-          <div class="adjval">${target === null ? '--' : `${Math.round(target)}%`}</div>
-          <button class="sq" data-action="hum" data-arg="1" data-hold aria-label="Raise humidity" ${target === null || target >= max ? 'disabled' : ''}>${TRI_RIGHT}</button>
-        </div>
+          <button class="sq" data-action="hum" data-arg="-1" data-hold aria-label="Lower ${def.title.toLowerCase()} setting" ${lowOff ? 'disabled' : ''}>${TRI_LEFT}</button>
+          <div class="rail"><div class="hmark" style="left:${pct}%"><div class="adjval">${shown}</div></div></div>
+          <button class="sq" data-action="hum" data-arg="1" data-hold aria-label="Raise ${def.title.toLowerCase()} setting" ${highOff ? 'disabled' : ''}>${TRI_RIGHT}</button>
+        </div></div>
         <div class="line">Indoor Humidity: ${cur === null ? '--' : `${Math.round(cur)}%`}</div>
-        <div class="row2"><div class="sec"><div class="lbl">STATUS</div><div class="val"><b>${esc(this._statusText())}</b></div></div></div>
+        <div class="row2">
+          <div class="sec"><div class="lbl">STATUS</div><div class="val"><b>${esc(this._humStatus(kind, src, power))}</b></div></div>
+          <div class="setting"><div class="shead">Setting</div><div class="sbtns">${opt(true, 'Auto')}${opt(false, 'Off')}</div></div>
+        </div>
       </div>
       ${this._bar([{ cls: 'red', label: 'Cancel', action: 'cancel' }, { cls: 'yellow', label: 'Help', action: 'help' },
-    null, { cls: 'green', label: 'Done', action: 'done' }])}`;
+    src ? { cls: 'ghost two', label: 'More<br>Settings', action: 'info', arg: src.id } : null,
+    { cls: 'green', label: 'Done', action: 'done' }])}`;
   }
 
   _statusLines() {
@@ -1024,7 +1133,12 @@ class ComfortNetCtk04Card extends HTMLElement {
     if (num(a.temperature) !== null) L.push(['Setting', `${this._fmtTemp(a.temperature)}${u}`]);
     if (num(a.target_temp_low) !== null) L.push(['Heat Setting', `${this._fmtTemp(a.target_temp_low)}${u}`]);
     if (num(a.target_temp_high) !== null) L.push(['Cool Setting', `${this._fmtTemp(a.target_temp_high)}${u}`]);
-    if (num(a.humidity) !== null) L.push(['Humidity Setting', `${Math.round(a.humidity)}%`]);
+    Object.keys(HUM_SCREENS).forEach((k) => {
+      const src = this._humSource(k);
+      if (!src || src.value === null) return;
+      const off = this._humPower(k, src)?.on === false;
+      L.push([`${HUM_SCREENS[k].title}`, off ? 'Off' : `${Math.round(src.value)}%`]);
+    });
     if (a.preset_mode !== undefined && a.preset_mode !== null) L.push(['Preset', this._label('preset_mode', a.preset_mode)]);
     if (a.swing_mode !== undefined) L.push(['Air Direction', this._label('swing_mode', a.swing_mode)]);
     const out = this._outdoor();
@@ -1099,6 +1213,7 @@ class ComfortNetCtk04Card extends HTMLElement {
     this._screen = screen;
     this._choice = null;
     this._humChoice = null;
+    this._powerChoice = null;
     this._scroll = 0;
     this._help = false;
     this._touch();
@@ -1173,6 +1288,10 @@ class ComfortNetCtk04Card extends HTMLElement {
         this._choice = arg;
         this._render();
         break;
+      case 'power':
+        this._powerChoice = arg === 'on';
+        this._render();
+        break;
       case 'sel':
         this._sel = arg;
         this._render();
@@ -1213,11 +1332,19 @@ class ComfortNetCtk04Card extends HTMLElement {
       case 'swing':
         if (c && c !== a.swing_mode) this._call('set_swing_mode', { entity_id: id, swing_mode: c });
         break;
-      case 'humidity':
-        if (this._humChoice !== null && this._humChoice !== num(a.humidity)) {
-          this._call('set_humidity', { entity_id: id, humidity: this._humChoice });
+      case 'dehum':
+      case 'hum': {
+        const src = this._humSource(this._screen);
+        if (!src || src.readOnly) break;
+        if (this._humChoice !== null && this._humChoice !== src.value) {
+          this._call(src.write, { entity_id: src.id, [src.field]: this._humChoice });
+        }
+        const pw = this._humPower(this._screen, src);
+        if (pw && !pw.readOnly && this._powerChoice !== null && this._powerChoice !== pw.on) {
+          this._call(`${pw.dom}.turn_${this._powerChoice ? 'on' : 'off'}`, { entity_id: pw.id });
         }
         break;
+      }
       default: break;
     }
     this._go('home');
@@ -1295,16 +1422,18 @@ class ComfortNetCtk04Card extends HTMLElement {
   }
 
   _adjustHumidity(dir) {
-    const { min, max } = this._humRange();
-    const cur = this._humChoice ?? num(this._attrs.humidity);
+    const src = this._humSource(this._screen);
+    if (!src || src.readOnly) return;
+    const cur = this._humChoice ?? src.value;
     if (cur === null) return;
+    const { min, max } = src;
     this._humChoice = clamp(Math.round(cur + dir), min, max);
     // Repaint just the value and marker so a held arrow keeps working.
     const r = this.shadowRoot;
     const val = r.querySelector('.adjval');
-    const mk = r.querySelector('.marker');
+    const mk = r.querySelector('.hmark');
     if (val) val.textContent = `${this._humChoice}%`;
-    if (mk) mk.style.left = `${clamp(((this._humChoice - min) / Math.max(1, max - min)) * 100, 2, 98)}%`;
+    if (mk) mk.style.left = `${this._humPct(this._humChoice, min, max)}%`;
     r.querySelectorAll('.sq').forEach((b) => {
       const d = Number(b.dataset.arg);
       b.disabled = (d < 0 && this._humChoice <= min) || (d > 0 && this._humChoice >= max);
@@ -1313,7 +1442,9 @@ class ComfortNetCtk04Card extends HTMLElement {
 
   _call(service, data, onError, failMessage) {
     if (!this._hass) return;
-    Promise.resolve(this._hass.callService('climate', service, data)).catch((err) => {
+    // 'set_x' is a climate service; 'domain.service' names any other.
+    const [domain, svc] = service.includes('.') ? service.split('.') : ['climate', service];
+    Promise.resolve(this._hass.callService(domain, svc, data)).catch((err) => {
       this.dispatchEvent(new CustomEvent('hass-notification', {
         bubbles: true, composed: true, detail: { message: `Thermostat: ${failMessage || err?.message || err}` },
       }));
@@ -1373,6 +1504,12 @@ const EDITOR_SCHEMA = [
   { name: 'outdoor_temperature_entity', selector: { entity: { domain: 'sensor', device_class: 'temperature' } } },
   { name: 'outdoor_humidity_entity', selector: { entity: { domain: 'sensor', device_class: 'humidity' } } },
   { name: 'weather_entity', selector: { entity: { domain: 'weather' } } },
+  { type: 'grid', name: '', schema: [
+    { name: 'dehumidification_entity', selector: { entity: { domain: ['number', 'input_number', 'humidifier', 'sensor'] } } },
+    { name: 'dehumidification_switch', selector: { entity: { domain: ['switch', 'input_boolean'] } } },
+    { name: 'humidification_entity', selector: { entity: { domain: ['number', 'input_number', 'humidifier', 'sensor'] } } },
+    { name: 'humidification_switch', selector: { entity: { domain: ['switch', 'input_boolean'] } } },
+  ] },
   { name: 'fan_modes', selector: { select: { multiple: true, custom_value: true, options: [
     { value: 'auto', label: 'Auto' }, { value: 'on', label: 'On' }, { value: 'circulate', label: 'Circulate' },
     { value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }] } } },
@@ -1389,6 +1526,10 @@ const EDITOR_LABELS = {
   outdoor_temperature_entity: 'Outdoor temperature sensor (optional)',
   outdoor_humidity_entity: 'Outdoor humidity sensor (optional)',
   weather_entity: 'Weather entity for outdoor readings (optional)',
+  dehumidification_entity: 'Dehumidification setting (number, humidifier or sensor)',
+  dehumidification_switch: 'Dehumidification Auto / Off switch (optional)',
+  humidification_entity: 'Humidification setting (default: the thermostat\'s own)',
+  humidification_switch: 'Humidification Auto / Off switch (optional)',
   fan_modes: 'FAN screen choices (optional; default: the thermostat\'s own, else Auto / On / Circulate)',
   show_bezel: 'Show the white thermostat housing',
   beep: 'Beep on touch',

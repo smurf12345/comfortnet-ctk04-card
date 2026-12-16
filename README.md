@@ -15,13 +15,14 @@ It works with any `climate` entity. It was made for [ComfortNet Bridge](https://
 | SYSTEM | `climate.set_hvac_mode` (Heat, Cool, Automatic, Auto, Dry, Fan Only, Off: whatever the entity offers) |
 | FAN | `climate.set_fan_mode`. Lists the entity's fan modes; if it reports none, Auto / On / Circulate (or your `fan_modes`), with "Fan setting not reported" and nothing checked. Done still sends the setting, so the screen starts working as soon as the thermostat accepts it. |
 | "following schedule" line, or MENU → Schedule / Hold | `climate.set_preset_mode` |
-| MENU → Humidity | `climate.set_humidity` |
+| MENU → Dehumidification | The setting entity's `set_value` (number, input_number) or `humidifier.set_humidity`; Auto / Off turns the humidifier or the switch on or off. See [Humidity screens](#humidity-screens). |
+| MENU → Humidification | The same, or `climate.set_humidity` when no entity is set and the thermostat has a target humidity |
 | MENU → Air Direction | `climate.set_swing_mode` |
 | MENU → Equipment Status | Mode, what the equipment is doing, set points, humidity, outdoor reading |
 | MENU → Clean Screen | Ignores touches for 30 seconds |
 | MENU → History / More Info | Opens Home Assistant's more-info dialog |
 
-The home screen shows the date and time, indoor temperature and humidity, the STATUS line (`heat on`, `cool on`, `fan on` or `<mode> mode`) and, if you give it a sensor or weather entity, OUTDOOR. With a weather entity, OUTDOOR also shows the current condition (clear night, rain, snow and so on) as an icon and text; partly cloudy shows a moon when `sun.sun` is below the horizon. Touch any reading to open its entity's more-info dialog with its history. Menu items only appear when the entity supports them. On list screens, nothing changes until you touch Done. Cancel, or no touches for a minute, returns to the home screen.
+The home screen shows the date and time, indoor temperature and humidity, the STATUS line (`heat on`, `cool on`, `fan on` or `<mode> mode`) and, if you give it a sensor or weather entity, OUTDOOR. With a weather entity, OUTDOOR also shows the current condition (clear night, rain, snow and so on) as an icon and text; partly cloudy shows a moon when `sun.sun` is below the horizon. Touch any reading to open its entity's more-info dialog with its history. Menu items only appear when the entity supports them; Dehumidification and Humidification are always listed and say "not set up" until they have an entity. On list screens, nothing changes until you touch Done. Cancel, or no touches for a minute, returns to the home screen.
 
 For an entity with a heat/cool range, such as ComfortNet Bridge, the arrows change the heat setting in Heat, the cool setting in Cool, and either one in Automatic.
 
@@ -44,6 +45,10 @@ model: ctk04            # thermostat to draw; ctk03 and ctk02 are planned and sh
 outdoor_temperature_entity: sensor.outdoor_temperature  # optional
 outdoor_humidity_entity: sensor.outdoor_humidity        # optional
 # weather_entity: weather.home                        # optional: condition icon, and any outdoor value not set above
+# dehumidification_entity: number.dehumidify_setpoint   # optional: see Humidity screens
+# dehumidification_switch: switch.dehumidifier          # optional: what Auto / Off turns on and off
+# humidification_entity: humidifier.whole_house         # optional: default is the thermostat's own target humidity
+# humidification_switch: switch.humidifier              # optional
 # fan_modes: [auto, on, circulate]  # optional: FAN screen choices, sent as-is to set_fan_mode
 show_bezel: true        # false = just the screen
 beep: false             # true = short beep on every touch
@@ -56,6 +61,20 @@ You can change the theme with the card-mod or theme variables `--ctk-max-width` 
 ### Layouts
 
 `layout: horizontal` (the default) draws the thermostat as it hangs on the wall. `layout: vertical` stands it on end for a narrow dashboard column: the same screens, entities and buttons, rearranged for a portrait screen. On the home screen the date and time run across the top, INDOOR is in the middle, OUTDOOR and STATUS are side by side under it, and the ▼ / ▲ arrows sit in a row at the bottom, with HEAT and COOL between them in Automatic. List screens show up to seven rows, with their scroll arrows under the list. The housing also has a small status light under the screen: amber while heating, blue while cooling, green with only the fan running. In a sections dashboard the vertical card takes half the width by default.
+
+### Humidity screens
+
+MENU → Dehumidification and MENU → Humidification show the CTK04's humidity screens: the zone bar (Comfort Zone / Wet, or Dry / Comfort Zone) with the setting hanging under it, ◀ / ▶ to change it, indoor humidity, STATUS, and Auto / Off. Nothing is sent until you touch Done. More Settings opens the setting entity's more-info dialog.
+
+A climate entity has only one target humidity, so each screen gets its own entity:
+
+| Entity type | Setting | Auto / Off |
+|---|---|---|
+| `number` / `input_number` | its state, changed with `set_value`; range from its min / max | the `*_switch` entity, if set |
+| `humidifier` | its `humidity`, changed with `humidifier.set_humidity` | the humidifier's own on / off; STATUS shows its action |
+| `sensor` | shown only (ComfortNet Bridge's *Dehumidification setpoint*); 0 shows as Off | shown only |
+
+The arrows are dimmed for a sensor. Without an entity, Humidification uses the climate entity's target humidity if it has one. When an entity gives no range, the screens use 35–80 % (dehumidification) and 10–55 % (humidification).
 
 ### Models
 

@@ -1,5 +1,6 @@
 # ComfortNet CTK04 Card
 <img width="269" height="177" alt="image" src="https://github.com/user-attachments/assets/c07f001b-5b50-47c8-bf5f-79dbe271eb42" />
+<img width="155" height="267" alt="image" src="https://github.com/user-attachments/assets/b055fe9c-7e9c-4208-b7c1-f7f5c23adbc4" />
 
 A Home Assistant dashboard card that looks and works like the ComfortNet CTK04 touchscreen thermostat. You use it the way you use the real thermostat: touch the round arrows, the HOME / FAN / SYSTEM / MENU tabs and the Cancel / Help / Done buttons.
 

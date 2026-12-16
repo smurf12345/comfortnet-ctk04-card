@@ -50,10 +50,6 @@ screen_timeout: 60      # seconds before returning home; 0 = never
 
 You can change the theme with the card-mod or theme variables `--ctk-max-width` (default `720px`) and `--ctk-card-padding` (default `12px`).
 
-## Try it without Home Assistant
-
-Open `demo/index.html` in a browser. A mock Home Assistant drives two cards and logs every service call.
-
 ## Note
 
 This is an independent project. It is not affiliated with or endorsed by Goodman, Amana, Daikin or Honeywell. ComfortNet is a trademark of its owner.

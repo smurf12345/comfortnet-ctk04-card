@@ -72,9 +72,9 @@ A climate entity has only one target humidity, so each screen gets its own entit
 |---|---|---|
 | `number` / `input_number` | its state, changed with `set_value`; range from its min / max | the `*_switch` entity, if set |
 | `humidifier` | its `humidity`, changed with `humidifier.set_humidity` | the humidifier's own on / off; STATUS shows its action |
-| `sensor` | shown only (ComfortNet Bridge's *Dehumidification setpoint*); 0 shows as Off | shown only |
+| `sensor` | shown only (ComfortNet Bridge's *Dehumidification setpoint* or *Humidification setpoint*); 0 shows as Off | shown only |
 
-The arrows are dimmed for a sensor. Without an entity, Humidification uses the climate entity's target humidity if it has one. When an entity gives no range, the screens use 35–80 % (dehumidification) and 10–55 % (humidification).
+The arrows are dimmed for a sensor. With ComfortNet Bridge these screens are read-only: ClimateTalk has no documented command for changing a humidity setpoint, so the bridge only reports what the thermostat shows. Change the setting at the thermostat. That stays true until a way to write it is found. Without an entity, Humidification uses the climate entity's target humidity if it has one. When an entity gives no range, the screens use 35–80 % (dehumidification) and 10–55 % (humidification).
 
 ### Models
 

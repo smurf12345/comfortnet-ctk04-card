@@ -47,8 +47,48 @@ const PRESET_LINES = {
   temporary_hold: 'temporary hold', vacation: 'vacation hold',
 };
 
-const PAGE = 4;          // list rows visible at once, as on the thermostat
-const STATUS_PAGE = 7;   // lines per page on Equipment Status
+// Thermostat models the card can draw. Only the CTK04 is drawn today; the
+// others are listed so the editor and configs can already name them, and they
+// show the CTK04 until they get their own look. To add one, give it
+// ready: true and whatever differs from the CTK04: its logo text, the layouts
+// it comes in, and extra CSS, which goes after the shared styles.
+const MODELS = {
+  ctk04: { label: 'CTK04', logo: 'ComfortNet', sub: 'CONTROL SYSTEM', layouts: ['horizontal', 'vertical'], css: '', ready: true },
+  ctk03: { label: 'CTK03', ready: false },
+  ctk02: { label: 'CTK02', ready: false },
+};
+const DEFAULT_MODEL = 'ctk04';
+
+// How each layout arranges the same pieces. Everything else (list screens,
+// dialogs, buttons, behaviour) is shared and laid out by CSS alone: the
+// vertical rules in CSS_VERTICAL only move the shared pieces around.
+//   page / statusPage: list rows and Equipment Status lines per screen
+//   home(p): puts the home-screen pieces from _homeParts() in place
+//   arrowsAcross: the set point arrows sit in a row, so ▼ goes first (left)
+//   size / grid: what Home Assistant is told about the card's footprint
+const LAYOUTS = {
+  horizontal: {
+    page: 4, statusPage: 7, arrowsAcross: false,
+    size: 6, grid: { columns: 12, min_columns: 6 },
+    home: (p) => `<div class="panel">
+        <div class="left">${p.clock}<div class="spacer"></div>${p.outdoor}${p.status}</div>
+        <div class="center">${p.indoor}</div>
+      </div>
+      <div class="right">${p.setpoints}</div>`,
+  },
+  vertical: {
+    page: 7, statusPage: 13, arrowsAcross: true,
+    size: 10, grid: { columns: 6, min_columns: 4 },
+    home: (p) => `<div class="panel">
+        <div class="top">${p.clock}</div>
+        <div class="center">${p.indoor}</div>
+        <div class="bottom">${p.outdoor || ''}${p.status}</div>
+      </div>
+      <div class="right">${p.setpoints}</div>`,
+  },
+};
+const DEFAULT_LAYOUT = 'horizontal';
+
 const COMMIT_DELAY = 1500;
 const PENDING_TIMEOUT = 8000;
 const CLEAN_SECONDS = 30;
@@ -150,7 +190,17 @@ const wxIcon = (cond, night) => {
 };
 const DROP = '<svg viewBox="0 0 12 16" aria-hidden="true"><path d="M6 1C4 5 1 8 1 11a5 5 0 0 0 10 0c0-3-3-6-5-10z" fill="#5ec8ff"/></svg>';
 
-const CSS = `
+// Sizes below are written in cqw as measured on the landscape screen (480 x 272
+// on the real thermostat). units() turns each into calc(N * var(--u)): --u is
+// 1cqw in the horizontal layout and 480/272 cqw in the vertical one, where the
+// container is the narrow side. So one size means the same physical size in
+// both layouts, and the vertical rules only move pieces, never re-scale them.
+const units = (css) => css.replace(/(-?)(\d*\.?\d+)cqw/g, (m, sign, n) => `calc(${sign}${n} * var(--u))`);
+
+// The unit itself, kept out of units() so it is not rewritten in terms of itself.
+const CSS_UNIT = '.wrap { --u: 1cqw; } .wrap.v { --u: calc(480cqw / 272); }';
+
+const CSS_BASE = `
 :host { display: block; }
 ha-card { display: block; overflow: hidden; padding: var(--ctk-card-padding, 12px); }
 ha-card.bare { padding: 0; }
@@ -342,6 +392,75 @@ button:focus-visible { outline: .5cqw solid #ffd54a; outline-offset: .3cqw; }
 .wxh svg { width: 2.1cqw; height: 2.8cqw; }
 `;
 
+// The vertical (portrait) layout: the same housing, LCD and controls, stood on
+// end. The screen is 272 x 480, so 56.7cqw here is its full width.
+const CSS_VERTICAL = `
+.wrap.v { max-width: var(--ctk-max-width, 400px); }
+.v .device { padding: 10.4cqw 5.6cqw 11.6cqw; border-radius: 11cqw / 8cqw; }
+.v .logo { top: 3.1cqw; }
+.v .devname { bottom: 3.2cqw; }
+.v .screen { aspect-ratio: 272 / 480; }
+.v .tab { font-size: 2.95cqw; letter-spacing: .04cqw; }
+
+/* the housing's status light: amber heating, blue cooling, green fan only */
+.led { position: absolute; left: 50%; bottom: 6.6cqw; width: 2.2cqw; height: 2.2cqw; margin-left: -1.1cqw;
+  border-radius: 50%; pointer-events: none; background: radial-gradient(circle at 40% 35%, #f4f5f7, #c3c6cc);
+  box-shadow: inset 0 .15cqw .3cqw rgba(0,0,0,.25), 0 .1cqw 0 #fff; }
+.led.heat { background: radial-gradient(circle at 40% 35%, #ffe2a8, #ff9a1f); box-shadow: 0 0 1.4cqw #ffa32b, 0 0 .4cqw #ff8a00; }
+.led.cool { background: radial-gradient(circle at 40% 35%, #d8f1ff, #31a9f2); box-shadow: 0 0 1.4cqw #48b6ff, 0 0 .4cqw #1d8fe0; }
+.led.fan { background: radial-gradient(circle at 40% 35%, #dcffd6, #43c443); box-shadow: 0 0 1.4cqw #5fd65f; }
+
+/* home: date and time over INDOOR over OUTDOOR / STATUS, then the arrows in a row */
+.v .home { flex-direction: column; gap: 1.6cqw; }
+.v .panel { flex-direction: column; }
+.v .top { padding: 2cqw 2.4cqw 1.6cqw; border-bottom: .3cqw solid rgba(176,200,242,.32);
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 1.5cqw; }
+.v .top > div { display: contents; }
+.v .time { margin-top: 0; font-size: 4.6cqw; }
+.v .date { font-size: 3.05cqw; padding-bottom: .4cqw; }
+.v .center { align-items: center; padding: 2cqw 2.4cqw 0; }
+.v .center > .tap:first-child { display: flex; flex-direction: column; align-items: center; }
+.v .center .lbl { align-self: stretch; }
+.v .big { margin-top: 2.2cqw; }
+.v .hum { margin-top: 1.4cqw; text-align: center; }
+.v .cloud { height: 13cqw; }
+.v .sched { bottom: 1.6cqw; }
+.v .bottom { display: flex; gap: 2cqw; padding: 1.6cqw 2.4cqw 2cqw; border-top: .3cqw solid rgba(176,200,242,.32); }
+.v .bottom > .sec { flex: 1 1 0; align-self: flex-start; }
+.v .bottom .val { white-space: normal; }
+.v .bottom > .sec:first-child:not(:last-child) { flex-grow: 1.55; }
+.v .right { flex: 0 0 15.5cqw; flex-direction: row; padding: 0 1.2cqw; border-radius: 8cqw; }
+.v .round { flex: 0 0 auto; width: 11.8cqw; height: 11.8cqw; }
+.v .setto { flex: 1; }
+.v .setto .sp { font-size: 7cqw; }
+.v .chips { flex-direction: row; justify-content: center; gap: 1.2cqw; padding: 0 1.2cqw; }
+.v .chip { flex: 1; max-width: 13cqw; }
+
+/* list screens: the scroll arrows move under the list, so the rows get the full width */
+.v .body { flex-direction: column; gap: 1.5cqw; }
+.v .pill { flex: 0 0 auto; flex-direction: row; justify-content: center; gap: 9cqw; padding: .9cqw 0; }
+.v .wht { width: 10.4cqw; height: 10.4cqw; }
+.v .bar { flex-wrap: wrap; row-gap: 1.2cqw; }
+.v .btn { height: 8.6cqw; font-size: 3.4cqw; }
+.v .btn.spacer { display: none; }
+.v .barnote { flex: 1 0 100%; order: -1; }
+
+/* dialogs */
+.v .dbody.hum-body { justify-content: space-around; padding-bottom: 3cqw; }
+.v .hum-body .adj { padding: 1.4cqw; }
+.v .zones { height: 6cqw; }
+.v .zone { font-size: 2.6cqw; }
+.v .adjval { min-width: 0; flex: 1; }
+.v .row2 { align-items: flex-start; flex: 0 0 auto; }
+.v .status-wrap { flex-direction: column; }
+.v .status { font-size: 3cqw; line-height: 1.55; }
+.v .overlay { inset: 4cqw 3cqw; }
+.v .overlay .btn { flex: 0 0 20cqw; }
+`;
+
+const CSS = CSS_UNIT + units(CSS_BASE + CSS_VERTICAL);
+const modelCss = new Map();
+
 class ComfortNetCtk04Card extends HTMLElement {
   constructor() {
     super();
@@ -379,7 +498,15 @@ class ComfortNetCtk04Card extends HTMLElement {
     if (!config || typeof config.entity !== 'string' || !config.entity.startsWith('climate.')) {
       throw new Error('Set "entity" to a climate entity, e.g. climate.thermostat');
     }
-    this._config = { show_bezel: true, beep: false, screen_timeout: 60, ...config };
+    const layout = config.layout ?? DEFAULT_LAYOUT;
+    if (!LAYOUTS[layout]) {
+      throw new Error(`"layout" must be ${Object.keys(LAYOUTS).join(' or ')}, not "${layout}"`);
+    }
+    const model = String(config.model ?? DEFAULT_MODEL).toLowerCase();
+    if (!MODELS[model]) {
+      throw new Error(`"model" must be one of ${Object.keys(MODELS).join(', ')}, not "${config.model}"`);
+    }
+    this._config = { show_bezel: true, beep: false, screen_timeout: 60, ...config, layout, model };
     this._screen = 'home';
     this._refs = [];
     this._render();
@@ -401,9 +528,9 @@ class ComfortNetCtk04Card extends HTMLElement {
 
   get hass() { return this._hass; }
 
-  getCardSize() { return 6; }
+  getCardSize() { return this._layout().size; }
 
-  getGridOptions() { return { columns: 12, min_columns: 6 }; }
+  getGridOptions() { return { ...this._layout().grid }; }
 
   connectedCallback() {
     this._clock = setInterval(() => this._tickClock(), 10000);
@@ -415,6 +542,38 @@ class ComfortNetCtk04Card extends HTMLElement {
     clearInterval(this._cleanTimer);
     this._stopRepeat();
     if (this._pending && !this._pendingSent) this._commit();
+  }
+
+  // ---------- model and layout ----------
+
+  // The model drawn: the configured one once it has its own look, else the CTK04.
+  _device() {
+    const m = MODELS[this._config?.model];
+    return m?.ready ? m : MODELS[DEFAULT_MODEL];
+  }
+
+  // The configured layout, if the model drawn comes in it.
+  _layoutName() {
+    const want = this._config?.layout ?? DEFAULT_LAYOUT;
+    return this._device().layouts.includes(want) ? want : this._device().layouts[0];
+  }
+
+  _layout() { return LAYOUTS[this._layoutName()]; }
+
+  _modelCss() {
+    const d = this._device();
+    if (!d.css) return '';
+    if (!modelCss.has(d)) modelCss.set(d, units(d.css));
+    return modelCss.get(d);
+  }
+
+  // The housing light, in the vertical layout: what the equipment is doing.
+  _ledClass() {
+    const act = this._attrs.hvac_action;
+    if (act === 'heating' || act === 'preheating') return 'heat';
+    if (act === 'cooling') return 'cool';
+    if (act === 'fan') return 'fan';
+    return '';
   }
 
   // ---------- state helpers ----------
@@ -590,18 +749,23 @@ class ComfortNetCtk04Card extends HTMLElement {
     }
     const cls = `screen${blue ? ' blue' : ''}${this._screen === 'clean' ? ' clean' : ''}`;
     const lcd = `<div class="${cls}" part="screen">${screen}</div>`;
+    const dev = this._device();
+    const vertical = this._layoutName() === 'vertical';
+    const wrap = `wrap${vertical ? ' v' : ''}`;
+    const led = vertical && s ? `<div class="led ${this._ledClass()}" aria-hidden="true"></div>` : '';
     const body = c.show_bezel === false
-      ? `<ha-card class="bare"><div class="wrap">${lcd}</div></ha-card>`
-      : `<ha-card><div class="wrap"><div class="device" part="device">
-          <div class="logo"><div class="word">${esc(c.logo_text ?? 'ComfortNet')}${WAVES}</div><div class="sub">CONTROL SYSTEM</div></div>
+      ? `<ha-card class="bare"><div class="${wrap}">${lcd}</div></ha-card>`
+      : `<ha-card><div class="${wrap}"><div class="device" part="device">
+          <div class="logo"><div class="word">${esc(c.logo_text ?? dev.logo)}${WAVES}</div><div class="sub">${esc(dev.sub)}</div></div>
           <div class="bezel"><div class="glass">${lcd}</div></div>
+          ${led}
           ${c.name ? `<div class="devname">${esc(c.name)}</div>` : ''}
         </div></div></ha-card>`;
 
     // keep keyboard focus across the re-render
     const active = this.shadowRoot.activeElement;
     const focusKey = active?.dataset?.action ? `${active.dataset.action}|${active.dataset.arg ?? ''}` : null;
-    this.shadowRoot.innerHTML = `<style>${CSS}</style>${body}`;
+    this.shadowRoot.innerHTML = `<style>${CSS}${this._modelCss()}</style>${body}`;
     if (focusKey) {
       const [a, g] = focusKey.split('|');
       const el = [...this.shadowRoot.querySelectorAll(`[data-action="${a}"]`)].find((n) => (n.dataset.arg ?? '') === g);
@@ -615,42 +779,46 @@ class ComfortNetCtk04Card extends HTMLElement {
     return `<div class="tabs" role="tablist">${tab('home', 'HOME')}${tab('fan', 'FAN')}${tab('system', 'SYSTEM')}${tab('menu', 'MENU')}</div>`;
   }
 
+  // The home screen is the same pieces in every layout; the layout's home()
+  // only decides where each one goes.
   _homeScreen() {
-    const a = this._attrs;
-    const { date, time } = this._dateParts();
+    return `${this._tabs('home')}<div class="home">${this._layout().home(this._homeParts())}</div>`;
+  }
+
+  _homeParts() {
     const out = this._outdoor();
+    return {
+      clock: this._clockBlock(),
+      indoor: this._indoorBlock(),
+      outdoor: out ? this._outdoorBlock(out) : '',
+      status: this._tapBlock(this._config.entity, 'Status history',
+        `<div class="lbl">STATUS</div><div class="val"><b>${esc(this._statusText())}</b></div>`),
+      setpoints: this._setpointControls(this._layout().arrowsAcross),
+    };
+  }
+
+  _clockBlock() {
+    const { date, time } = this._dateParts();
+    return `<div><div class="date">${esc(date)}</div><div class="time">${esc(time)}</div></div>`;
+  }
+
+  // INDOOR: the big reading and humidity, over the cloud and the schedule line.
+  _indoorBlock() {
+    const a = this._attrs;
     const indoor = this._fmtIndoor(a.current_temperature);
     const hum = num(a.current_humidity);
-    const outdoor = out ? this._outdoorBlock(out) : '';
-    const preset = this._presetLine();
-    const canPreset = this._hasPresets();
     const ent = esc(this._config.entity);
-    return `${this._tabs('home')}
-      <div class="home">
-        <div class="panel">
-          <div class="left">
-            <div><div class="date">${esc(date)}</div><div class="time">${esc(time)}</div></div>
-            <div class="spacer"></div>
-            ${outdoor}
-            ${this._tapBlock(this._config.entity, 'Status history',
-    `<div class="lbl">STATUS</div><div class="val"><b>${esc(this._statusText())}</b></div>`)}
-          </div>
-          <div class="center">
-            <button class="tap" data-action="info" data-arg="${ent}" aria-label="Indoor temperature history">
-            <div class="lbl">INDOOR</div>
-            ${indoor !== null
+    return `<button class="tap" data-action="info" data-arg="${ent}" aria-label="Indoor temperature history">
+      <div class="lbl">INDOOR</div>
+      ${indoor !== null
     ? `<div class="big">${esc(indoor)}<span class="deg">°</span></div>`
     : '<div class="big dim">--</div>'}
-            </button>
-            ${hum !== null ? `<button class="tap hum" data-action="info" data-arg="${ent}"
-              aria-label="Indoor humidity history"><b>${Math.round(hum)}%</b> Humidity</button>` : ''}
-            ${CLOUD}
-            <button class="sched" data-action="screen" data-arg="preset" ${canPreset ? '' : 'disabled'}
-              aria-label="Schedule and hold">${esc(preset)}</button>
-          </div>
-        </div>
-        <div class="right">${this._setpointColumn()}</div>
-      </div>`;
+      </button>
+      ${hum !== null ? `<button class="tap hum" data-action="info" data-arg="${ent}"
+        aria-label="Indoor humidity history"><b>${Math.round(hum)}%</b> Humidity</button>` : ''}
+      ${CLOUD}
+      <button class="sched" data-action="screen" data-arg="preset" ${this._hasPresets() ? '' : 'disabled'}
+        aria-label="Schedule and hold">${esc(this._presetLine())}</button>`;
   }
 
   _wxLabel(cond, w) {
@@ -686,7 +854,8 @@ class ComfortNetCtk04Card extends HTMLElement {
     return `<button class="tap sec" data-action="info" data-arg="${esc(entity)}" aria-label="${label}">${inner}</button>`;
   }
 
-  _setpointColumn() {
+  // ▲, the set point(s), ▼. With across, they sit in a row with ▼ on the left.
+  _setpointControls(across) {
     const m = this._model();
     const sup = '<sup>°</sup>';
     const p = this._pending;
@@ -708,24 +877,33 @@ class ComfortNetCtk04Card extends HTMLElement {
       mid = '<div class="setto"><div class="lbl">SET TO</div><div class="sp">--</div></div>';
     }
     const dis = m.kind === 'none' ? 'disabled' : '';
-    return `<button class="round" data-action="up" data-hold aria-label="Raise setting" ${dis}>${TRI_UP}</button>
-      ${mid}
-      <button class="round" data-action="down" data-hold aria-label="Lower setting" ${dis}>${TRI_DOWN}</button>`;
+    const up = `<button class="round" data-action="up" data-hold aria-label="Raise setting" ${dis}>${TRI_UP}</button>`;
+    const down = `<button class="round" data-action="down" data-hold aria-label="Lower setting" ${dis}>${TRI_DOWN}</button>`;
+    return across ? `${down}${mid}${up}` : `${up}${mid}${down}`;
+  }
+
+  // Clamp the scroll position to a list of total entries shown per at a time.
+  _page(total, per) {
+    const maxScroll = Math.max(0, Math.ceil(total / per) * per - per);
+    this._scroll = clamp(this._scroll, 0, maxScroll);
+    return { start: this._scroll, end: this._scroll + per, maxScroll };
+  }
+
+  _scrollPill(maxScroll, what) {
+    return `<div class="pill">
+        <button class="wht" data-action="scroll" data-arg="-1" aria-label="Previous ${what}" ${this._scroll > 0 ? '' : 'disabled'}>${TRI_UP}</button>
+        <button class="wht" data-action="scroll" data-arg="1" aria-label="More ${what}" ${this._scroll < maxScroll ? '' : 'disabled'}>${TRI_DOWN}</button>
+      </div>`;
   }
 
   _list(items) {
-    const total = items.length;
-    const maxScroll = Math.max(0, Math.ceil(total / PAGE) * PAGE - PAGE);
-    this._scroll = clamp(this._scroll, 0, maxScroll);
-    const page = items.slice(this._scroll, this._scroll + PAGE);
+    const per = this._layout().page;
+    const { start, end, maxScroll } = this._page(items.length, per);
+    const page = items.slice(start, end);
     let rows = page.map((it) => `<button class="item${it.sel ? ' sel' : ''}" data-action="${it.action}" data-arg="${esc(it.arg)}"
       ${it.sel ? 'aria-pressed="true"' : ''}>${esc(it.label)}</button>`).join('');
-    for (let i = page.length; i < PAGE; i += 1) rows += '<div class="item empty"></div>';
-    return `<div class="list">${rows}</div>
-      <div class="pill">
-        <button class="wht" data-action="scroll" data-arg="-1" aria-label="Previous items" ${this._scroll > 0 ? '' : 'disabled'}>${TRI_UP}</button>
-        <button class="wht" data-action="scroll" data-arg="1" aria-label="More items" ${this._scroll < maxScroll ? '' : 'disabled'}>${TRI_DOWN}</button>
-      </div>`;
+    for (let i = page.length; i < per; i += 1) rows += '<div class="item empty"></div>';
+    return `<div class="list">${rows}</div>${this._scrollPill(maxScroll, 'items')}`;
   }
 
   _bar(buttons) {
@@ -818,7 +996,7 @@ class ComfortNetCtk04Card extends HTMLElement {
     const pct = target === null ? 50 : ((target - min) / Math.max(1, max - min)) * 100;
     this._helpKey = 'humidity';
     return `<div class="dtitle">Humidity Settings</div>
-      <div class="dbody">
+      <div class="dbody hum-body">
         <div class="zones"><div class="zone dry">Dry</div><div class="zone ok">Comfort Zone</div><div class="zone wet">Wet</div>
           <div class="marker" style="left:${clamp(pct, 2, 98)}%"></div></div>
         <div class="adj">
@@ -861,17 +1039,13 @@ class ComfortNetCtk04Card extends HTMLElement {
 
   _statusScreen() {
     const lines = this._statusLines();
-    const maxScroll = Math.max(0, Math.ceil(lines.length / STATUS_PAGE) * STATUS_PAGE - STATUS_PAGE);
-    this._scroll = clamp(this._scroll, 0, maxScroll);
-    const page = lines.slice(this._scroll, this._scroll + STATUS_PAGE);
+    const { start, end, maxScroll } = this._page(lines.length, this._layout().statusPage);
+    const page = lines.slice(start, end);
     this._helpKey = 'status';
     return `<div class="dtitle">Equipment Status</div>
       <div class="dbody"><div class="status-wrap">
         <div class="status">${page.map(([k, v]) => `<div><span class="k">${esc(k)}:</span> <span class="v">${esc(v)}</span></div>`).join('')}</div>
-        <div class="pill">
-          <button class="wht" data-action="scroll" data-arg="-1" aria-label="Previous lines" ${this._scroll > 0 ? '' : 'disabled'}>${TRI_UP}</button>
-          <button class="wht" data-action="scroll" data-arg="1" aria-label="More lines" ${this._scroll < maxScroll ? '' : 'disabled'}>${TRI_DOWN}</button>
-        </div>
+        ${this._scrollPill(maxScroll, 'lines')}
       </div></div>
       ${this._bar([null, { cls: 'yellow', label: 'Help', action: 'help' }, null, { cls: 'green', label: 'Done', action: 'cancel' }])}`;
   }
@@ -1004,7 +1178,7 @@ class ComfortNetCtk04Card extends HTMLElement {
         this._render();
         break;
       case 'scroll': {
-        const per = this._screen === 'status' ? STATUS_PAGE : PAGE;
+        const per = this._screen === 'status' ? this._layout().statusPage : this._layout().page;
         this._scroll += Number(arg) * per;
         this._render();
         break;
@@ -1175,9 +1349,27 @@ class ComfortNetCtk04Card extends HTMLElement {
 
 // ---------- visual editor ----------
 
+const LAYOUT_LABELS = { horizontal: 'Horizontal (as on the wall)', vertical: 'Vertical (portrait)' };
+
+// Built from MODELS and LAYOUTS, so a new model or layout needs no editor change.
+// Models not drawn yet are listed but marked; their layouts are the CTK04's.
+const editorSchema = (config) => {
+  const model = MODELS[config.model] ?? MODELS[DEFAULT_MODEL];
+  const layouts = (model.ready ? model : MODELS[DEFAULT_MODEL]).layouts;
+  return [
+    { name: 'entity', required: true, selector: { entity: { domain: 'climate' } } },
+    { name: 'name', selector: { text: {} } },
+    { type: 'grid', name: '', schema: [
+      { name: 'model', selector: { select: { mode: 'dropdown', options: Object.entries(MODELS).map(([value, m]) => ({
+        value, label: m.ready ? m.label : `${m.label} (planned: shows the CTK04 for now)` })) } } },
+      { name: 'layout', selector: { select: { mode: 'dropdown', options: layouts.map((value) => ({
+        value, label: LAYOUT_LABELS[value] || cap(value) })) } } },
+    ] },
+    ...EDITOR_SCHEMA,
+  ];
+};
+
 const EDITOR_SCHEMA = [
-  { name: 'entity', required: true, selector: { entity: { domain: 'climate' } } },
-  { name: 'name', selector: { text: {} } },
   { name: 'outdoor_temperature_entity', selector: { entity: { domain: 'sensor', device_class: 'temperature' } } },
   { name: 'outdoor_humidity_entity', selector: { entity: { domain: 'sensor', device_class: 'humidity' } } },
   { name: 'weather_entity', selector: { entity: { domain: 'weather' } } },
@@ -1192,6 +1384,8 @@ const EDITOR_SCHEMA = [
 const EDITOR_LABELS = {
   entity: 'Thermostat (climate entity)',
   name: 'Name under the screen (optional)',
+  model: 'Thermostat model',
+  layout: 'Layout',
   outdoor_temperature_entity: 'Outdoor temperature sensor (optional)',
   outdoor_humidity_entity: 'Outdoor humidity sensor (optional)',
   weather_entity: 'Weather entity for outdoor readings (optional)',
@@ -1239,8 +1433,9 @@ class ComfortNetCtk04CardEditor extends HTMLElement {
       this.appendChild(this._form);
     }
     this._form.hass = this._hass;
-    this._form.schema = EDITOR_SCHEMA;
-    this._form.data = { show_bezel: true, beep: false, screen_timeout: 60, ...this._config };
+    const data = { show_bezel: true, beep: false, screen_timeout: 60, model: DEFAULT_MODEL, layout: DEFAULT_LAYOUT, ...this._config };
+    this._form.schema = editorSchema(data);
+    this._form.data = data;
   }
 }
 

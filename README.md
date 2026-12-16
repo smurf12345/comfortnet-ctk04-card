@@ -38,6 +38,8 @@ Add it from the card picker ("ComfortNet CTK04 Thermostat") and use the visual e
 type: custom:comfortnet-ctk04-card
 entity: climate.comfortnet_bridge
 name: Hallway                                         # optional, under the screen
+layout: horizontal      # or vertical: the same thermostat stood on end (portrait)
+model: ctk04            # thermostat to draw; ctk03 and ctk02 are planned and show the CTK04 for now
 outdoor_temperature_entity: sensor.outdoor_temperature  # optional
 outdoor_humidity_entity: sensor.outdoor_humidity        # optional
 # weather_entity: weather.home                        # optional: condition icon, and any outdoor value not set above
@@ -48,7 +50,15 @@ deadband: 2             # minimum heat-to-cool gap; default 2 °F / 1 °C
 screen_timeout: 60      # seconds before returning home; 0 = never
 ```
 
-You can change the theme with the card-mod or theme variables `--ctk-max-width` (default `720px`) and `--ctk-card-padding` (default `12px`).
+You can change the theme with the card-mod or theme variables `--ctk-max-width` (default `720px`, or `400px` in the vertical layout) and `--ctk-card-padding` (default `12px`).
+
+### Layouts
+
+`layout: horizontal` (the default) draws the thermostat as it hangs on the wall. `layout: vertical` stands it on end for a narrow dashboard column: the same screens, entities and buttons, rearranged for a portrait screen. On the home screen the date and time run across the top, INDOOR is in the middle, OUTDOOR and STATUS are side by side under it, and the ▼ / ▲ arrows sit in a row at the bottom, with HEAT and COOL between them in Automatic. List screens show up to seven rows, with their scroll arrows under the list. The housing also has a small status light under the screen: amber while heating, blue while cooling, green with only the fan running. In a sections dashboard the vertical card takes half the width by default.
+
+### Models
+
+`model` chooses which ComfortNet thermostat the card draws. Only `ctk04` is drawn today. `ctk03` and `ctk02` are already accepted, and the editor lists them as planned; until they get their own look they show the CTK04, so a dashboard set up with one now switches over by itself once it is added.
 
 ## Note
 

@@ -35,6 +35,8 @@ const FAN_LABELS = {
   auto: 'Auto', on: 'On', off: 'Off', circulate: 'Circulate',
   low: 'Low', medium: 'Medium', middle: 'Medium', high: 'High',
 };
+// Fan choices on the real CTK04, offered when the entity reports none of its own.
+const DEFAULT_FAN_MODES = ['auto', 'on', 'circulate'];
 const ACTION_STATUS = {
   heating: 'heat on', cooling: 'cool on', fan: 'fan on', drying: 'drying',
   defrosting: 'defrost', preheating: 'preheating',
@@ -54,11 +56,13 @@ const CLEAN_SECONDS = 30;
 const HELP = {
   home: 'Touch ▲ or ▼ to change the temperature setting. In Automatic, '
     + 'touch HEAT or COOL first to pick which setting the arrows change. '
+    + 'Touch a reading to see its history. '
     + 'Touch FAN, SYSTEM or MENU at the top for more settings.',
   system: 'Choose how the system runs: Heat, Cool, Automatic (switches between '
     + 'heating and cooling as needed) or Off. Touch Done to save.',
   fan: 'Auto runs the fan only while heating or cooling. On runs it all the '
-    + 'time. Circulate runs it part of the time to mix the air. Touch Done to save.',
+    + 'time. Circulate runs it part of the time to mix the air. Touch Done to save. '
+    + 'If the thermostat does not report its fan setting, no item is checked, and it may refuse the change.',
   menu: 'Touch an item to open it. Use the arrows to see more items.',
   preset: 'Choose a schedule or hold setting, then touch Done.',
   swing: 'Choose an air direction setting, then touch Done.',
@@ -85,6 +89,66 @@ const CLOUD = `<svg class="cloud" viewBox="0 0 220 60" preserveAspectRatio="none
   <ellipse cx="150" cy="40" rx="44" ry="17"/><ellipse cx="84" cy="30" rx="22" ry="15"/><ellipse cx="180" cy="48" rx="34" ry="11"/></g></svg>`;
 const WAVES = `<svg viewBox="0 0 20 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
   <path d="M7 11a4 4 0 0 1 6 0"/><path d="M4.5 8.5a7.5 7.5 0 0 1 11 0"/><path d="M2 6a11 11 0 0 1 16 0"/></g><circle cx="10" cy="13.4" r="1.3" fill="currentColor"/></svg>`;
+
+// Weather condition icons for the OUTDOOR reading, drawn in the LCD's style.
+// Keys are Home Assistant's weather entity states.
+const WX_LABELS = {
+  'clear-night': 'Clear night', cloudy: 'Cloudy', exceptional: 'Severe weather', fog: 'Fog', hail: 'Hail',
+  lightning: 'Lightning', 'lightning-rainy': 'Thunderstorms', partlycloudy: 'Partly cloudy', pouring: 'Pouring',
+  rainy: 'Rain', snowy: 'Snow', 'snowy-rainy': 'Sleet', sunny: 'Sunny', windy: 'Windy', 'windy-variant': 'Windy',
+};
+const wxIcon = (cond, night) => {
+  const f = (n) => +n.toFixed(1);
+  const sun = (cx, cy, r) => {
+    let rays = '';
+    for (let i = 0; i < 8; i += 1) {
+      const a = (i * Math.PI) / 4; const c = Math.cos(a); const s = Math.sin(a);
+      rays += `<line x1="${f(cx + c * (r + 3.5))}" y1="${f(cy + s * (r + 3.5))}" x2="${f(cx + c * (r + 8))}" y2="${f(cy + s * (r + 8))}"/>`;
+    }
+    return `<g stroke="#ffc93c" stroke-width="3" stroke-linecap="round">${rays}</g>
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="#ffd54a" stroke="#ffb300" stroke-width="1.5"/>`;
+  };
+  const moon = (cx, cy, r) => `<mask id="wxmask"><rect width="64" height="64" fill="#fff"/>
+      <circle cx="${f(cx + r * 0.55)}" cy="${f(cy - r * 0.45)}" r="${f(r * 0.82)}" fill="#000"/></mask>
+    <circle cx="${cx}" cy="${cy}" r="${r}" fill="#f6e9a6" mask="url(#wxmask)"/>`;
+  const star = (x, y, s) => { const k = s * 0.28; return `<path fill="#fff6c8" d="M${x} ${y - s}L${x + k} ${y - k}L${x + s} ${y}L${x + k} ${y + k}L${x} ${y + s}L${x - k} ${y + k}L${x - s} ${y}L${x - k} ${y - k}Z"/>`; };
+  const cloud = (dx, dy, sc, fill) => `<g transform="translate(${dx} ${dy}) scale(${sc})" fill="${fill}">
+    <circle cx="22" cy="34" r="9"/><circle cx="33" cy="26" r="12.5"/><circle cx="44" cy="33" r="9.5"/>
+    <rect x="13" y="32" width="40" height="11" rx="5.5"/></g>`;
+  const LIGHT = '#f2f6fc'; const MID = '#d3dcea'; const DARK = '#a9b7cd';
+  const drops = (pts) => `<g stroke="#5ec8ff" stroke-width="3" stroke-linecap="round">${pts.map(([x, y]) => `<line x1="${x}" y1="${y}" x2="${x - 2.5}" y2="${y + 7}"/>`).join('')}</g>`;
+  const flakes = (pts) => `<g stroke="#fff" stroke-width="1.8" stroke-linecap="round">${pts.map(([x, y]) => [0, 60, 120].map((d) => {
+    const a = (d * Math.PI) / 180; const c = Math.cos(a) * 3.6; const s = Math.sin(a) * 3.6;
+    return `<line x1="${f(x - c)}" y1="${f(y - s)}" x2="${f(x + c)}" y2="${f(y + s)}"/>`;
+  }).join('')).join('')}</g>`;
+  const hail = (pts) => pts.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.8" fill="#e6f4ff" stroke="#8fd3ff" stroke-width="1.2"/>`).join('');
+  const bolt = '<path d="M33 34 25 49h7l-4 12 13-16h-7l4-11z" fill="#ffd54a" stroke="#f29c00" stroke-width="1" stroke-linejoin="round"/>';
+  const fog = '<g stroke="#dbe4f2" stroke-width="3" stroke-linecap="round"><line x1="12" y1="46" x2="48" y2="46"/><line x1="18" y1="54" x2="54" y2="54"/></g>';
+  const wind = (dy) => `<g transform="translate(0 ${dy})" fill="none" stroke="#e3ecf8" stroke-width="3.2" stroke-linecap="round">
+    <path d="M6 28h32a6.5 6.5 0 1 0-6.5-6.5"/><path d="M6 38h42a6 6 0 1 1-6 6"/><path d="M12 48h16"/></g>`;
+  const up = (fill) => cloud(0, -8, 1, fill);
+  const body = {
+    sunny: sun(32, 32, 11),
+    'clear-night': moon(29, 35, 17) + star(50, 13, 4.5) + star(56, 29, 2.6) + star(40, 7, 2.2),
+    partlycloudy: (night ? moon(23, 23, 12) : sun(22, 22, 8.5)) + cloud(6, 8, 0.9, LIGHT),
+    cloudy: cloud(12, -6, 0.8, DARK) + cloud(-2, 6, 1, LIGHT),
+    fog: cloud(0, -6, 1, MID) + fog,
+    rainy: up(LIGHT) + drops([[23, 41], [33, 45], [43, 41]]),
+    pouring: up(DARK) + drops([[18, 40], [27, 45], [36, 40], [45, 45]]),
+    snowy: up(LIGHT) + flakes([[22, 45], [32, 52], [42, 45]]),
+    'snowy-rainy': up(LIGHT) + drops([[23, 40]]) + flakes([[33, 50]]) + drops([[44, 40]]),
+    hail: up(LIGHT) + hail([[22, 44], [32, 51], [42, 44]]),
+    lightning: up(DARK) + bolt,
+    'lightning-rainy': up(DARK) + bolt + drops([[19, 40], [48, 40]]),
+    windy: wind(0),
+    'windy-variant': cloud(10, -12, 0.75, LIGHT) + wind(8),
+    exceptional: '<path d="M32 7 58 53H6z" fill="#ffb300" stroke="#ffb300" stroke-width="3" stroke-linejoin="round"/><rect x="29.6" y="21" width="4.8" height="18" rx="2.4" fill="#16306a"/><circle cx="32" cy="46" r="3" fill="#16306a"/>',
+  }[cond] ?? `<rect x="26" y="6" width="12" height="38" rx="6" fill="#eef3fb"/><circle cx="32" cy="48" r="10" fill="#eef3fb"/>
+      <rect x="29.5" y="20" width="5" height="26" rx="2.5" fill="#ff5a4a"/><circle cx="32" cy="48" r="6.5" fill="#ff5a4a"/>
+      <g stroke="#9fb1cc" stroke-width="1.6"><line x1="38" y1="14" x2="42" y2="14"/><line x1="38" y1="22" x2="42" y2="22"/><line x1="38" y1="30" x2="42" y2="30"/></g>`;
+  return `<svg viewBox="0 0 64 64" aria-hidden="true">${body}</svg>`;
+};
+const DROP = '<svg viewBox="0 0 12 16" aria-hidden="true"><path d="M6 1C4 5 1 8 1 11a5 5 0 0 0 10 0c0-3-3-6-5-10z" fill="#5ec8ff"/></svg>';
 
 const CSS = `
 :host { display: block; }
@@ -209,6 +273,7 @@ button:focus-visible { outline: .5cqw solid #ffd54a; outline-offset: .3cqw; }
 .btn.green { background: linear-gradient(180deg, #1fb64c, #0d9133); }
 .btn.ghost { background: linear-gradient(180deg, #2a62f0, #1747d2); }
 .btn.spacer { visibility: hidden; }
+.barnote { flex: 1; align-self: center; text-align: center; font-size: 2.5cqw; line-height: 1.2; color: #d3def4; }
 
 /* ---- dialog screens ---- */
 .dtitle { flex: 0 0 auto; text-align: center; font-weight: 700; font-size: 3.5cqw; padding: 1.4cqw 0 .8cqw; }
@@ -253,6 +318,24 @@ button:focus-visible { outline: .5cqw solid #ffd54a; outline-offset: .3cqw; }
 .pressed, button:not(:disabled):active { transform: scale(.95); filter: brightness(1.22); }
 .tab.pressed, .tab:not(:disabled):active { transform: none; filter: brightness(1.35); }
 .sched.pressed, .sched:not(:disabled):active { transform: none; filter: none; opacity: .7; }
+.tap { display: block; width: 100%; border: 0; background: none; padding: 0; text-align: left; color: inherit; }
+.tap.inl { display: inline; width: auto; }
+.tap.pressed, .tap:not(:disabled):active { transform: none; filter: none; opacity: .7; }
+
+/* ---- outdoor weather ---- */
+.wx { display: flex; align-items: center; gap: 1.1cqw; margin-top: .2cqw; }
+.wx > .tap { width: auto; }
+.wxi { flex: 0 0 auto; width: 9.2cqw; height: 9.2cqw; }
+.wxi svg { display: block; width: 100%; height: 100%; overflow: visible;
+  filter: drop-shadow(0 .25cqw .35cqw rgba(0,0,0,.4)); }
+.wxm { flex: 1; min-width: 0; line-height: 1; }
+.wxtop { display: flex; align-items: center; justify-content: space-between; gap: 1cqw; }
+.wxtemp { font-weight: 700; font-size: 5.2cqw; line-height: .95; letter-spacing: -.1cqw; white-space: nowrap;
+  text-shadow: 0 .2cqw .5cqw rgba(0,0,0,.35); }
+.wxdeg { font-size: .62em; vertical-align: top; margin-left: .05em; }
+.wx .wxc { display: block; width: 100%; font-size: 2.4cqw; line-height: 1.25; color: #d3def4; margin-top: .1cqw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wxh { flex: 0 0 auto; display: flex; align-items: center; gap: .4cqw; font-size: 3cqw; }
+.wxh svg { width: 2.1cqw; height: 2.8cqw; }
 `;
 
 class ComfortNetCtk04Card extends HTMLElement {
@@ -413,7 +496,10 @@ class ComfortNetCtk04Card extends HTMLElement {
       if (h === null) h = num(w.attributes.humidity);
     }
     if (!c.outdoor_temperature_entity && !c.outdoor_humidity_entity && !w) return null;
-    return { t, h };
+    const tEnt = c.outdoor_temperature_entity || c.weather_entity || null;
+    const hEnt = c.outdoor_humidity_entity || c.weather_entity || null;
+    const cond = w && w.state !== 'unavailable' && w.state !== 'unknown' ? w.state : null;
+    return { t, h, tEnt, hEnt, cond, w, wEnt: c.weather_entity || null };
   }
 
   _statusText() {
@@ -487,9 +573,9 @@ class ComfortNetCtk04Card extends HTMLElement {
       screen = this._cleanScreen();
     } else {
       switch (this._screen) {
-        case 'system': screen = this._systemScreen(); blue = true; break;
-        case 'fan': screen = this._fanScreen(); blue = true; break;
-        case 'menu': screen = this._menuScreen(); blue = true; break;
+        case 'system': screen = this._systemScreen(); break;
+        case 'fan': screen = this._fanScreen(); break;
+        case 'menu': screen = this._menuScreen(); break;
         case 'preset': screen = this._optionScreen('menu', 'preset_mode', this._attrs.preset_modes || [], null, 'preset'); blue = true; break;
         case 'swing': screen = this._optionScreen('menu', 'swing_mode', this._attrs.swing_modes || [], null, 'swing'); blue = true; break;
         case 'humidity': screen = this._humidityScreen(); blue = true; break;
@@ -531,15 +617,10 @@ class ComfortNetCtk04Card extends HTMLElement {
     const out = this._outdoor();
     const indoor = this._fmtIndoor(a.current_temperature);
     const hum = num(a.current_humidity);
-    let outdoor = '';
-    if (out) {
-      const parts = [];
-      parts.push(out.t !== null ? `<b>${Math.round(out.t)}°</b>` : '<b>--°</b>');
-      if (out.h !== null) parts.push(`<b>${Math.round(out.h)}%</b> Humidity`);
-      outdoor = `<div class="sec"><div class="lbl">OUTDOOR</div><div class="val">${parts.join('/ ')}</div></div>`;
-    }
+    const outdoor = out ? this._outdoorBlock(out) : '';
     const preset = this._presetLine();
     const canPreset = this._hasPresets();
+    const ent = esc(this._config.entity);
     return `${this._tabs('home')}
       <div class="home">
         <div class="panel">
@@ -547,14 +628,18 @@ class ComfortNetCtk04Card extends HTMLElement {
             <div><div class="date">${esc(date)}</div><div class="time">${esc(time)}</div></div>
             <div class="spacer"></div>
             ${outdoor}
-            <div class="sec"><div class="lbl">STATUS</div><div class="val"><b>${esc(this._statusText())}</b></div></div>
+            ${this._tapBlock(this._config.entity, 'Status history',
+    `<div class="lbl">STATUS</div><div class="val"><b>${esc(this._statusText())}</b></div>`)}
           </div>
           <div class="center">
+            <button class="tap" data-action="info" data-arg="${ent}" aria-label="Indoor temperature history">
             <div class="lbl">INDOOR</div>
             ${indoor !== null
     ? `<div class="big">${esc(indoor)}<span class="deg">°</span></div>`
     : '<div class="big dim">--</div>'}
-            ${hum !== null ? `<div class="hum"><b>${Math.round(hum)}%</b> Humidity</div>` : ''}
+            </button>
+            ${hum !== null ? `<button class="tap hum" data-action="info" data-arg="${ent}"
+              aria-label="Indoor humidity history"><b>${Math.round(hum)}%</b> Humidity</button>` : ''}
             ${CLOUD}
             <button class="sched" data-action="screen" data-arg="preset" ${canPreset ? '' : 'disabled'}
               aria-label="Schedule and hold">${esc(preset)}</button>
@@ -562,6 +647,39 @@ class ComfortNetCtk04Card extends HTMLElement {
         </div>
         <div class="right">${this._setpointColumn()}</div>
       </div>`;
+  }
+
+  _wxLabel(cond, w) {
+    if (WX_LABELS[cond]) return WX_LABELS[cond];
+    try { if (this._hass.formatEntityState) return this._hass.formatEntityState(w); } catch (e) { /* fall through */ }
+    return cap(cond.replace(/-/g, ' '));
+  }
+
+  // OUTDOOR: condition icon, temperature, condition text and humidity. Each piece
+  // opens the history of the entity it comes from; one entity makes it one button.
+  _outdoorBlock(out) {
+    const night = this._hass.states['sun.sun']?.state === 'below_horizon';
+    const iconEnt = out.cond ? out.wEnt : out.tEnt;
+    const ents = [iconEnt, out.tEnt, out.h !== null ? out.hEnt : null].filter(Boolean);
+    const wxLabel = out.cond ? 'Weather history' : 'Outdoor temperature history';
+    const one = ents.every((e) => e === ents[0]);
+    const piece = (ent, cls, label, html) => (one || !ent
+      ? `<div class="${cls}">${html}</div>`
+      : `<button class="tap ${cls}" data-action="info" data-arg="${esc(ent)}" aria-label="${label}">${html}</button>`);
+    const temp = out.t !== null ? `${Math.round(out.t)}<span class="wxdeg">°</span>` : '--<span class="wxdeg">°</span>';
+    const row = piece(iconEnt, 'wxi', wxLabel, wxIcon(out.cond, night))
+      + `<div class="wxm"><div class="wxtop">${piece(out.tEnt, 'wxtemp', 'Outdoor temperature history', temp)}`
+      + (out.h !== null ? piece(out.hEnt, 'wxh', 'Outdoor humidity history', `${DROP}<b>${Math.round(out.h)}%</b>`) : '')
+      + '</div>'
+      + (out.cond ? piece(iconEnt, 'wxc', wxLabel, esc(this._wxLabel(out.cond, out.w))) : '')
+      + '</div>';
+    const inner = `<div class="lbl">OUTDOOR</div><div class="wx">${row}</div>`;
+    return one && ents.length ? this._tapBlock(ents[0], 'Outdoor history', inner) : `<div class="sec">${inner}</div>`;
+  }
+
+  // A home-screen reading that opens its entity's more-info (history) dialog.
+  _tapBlock(entity, label, inner) {
+    return `<button class="tap sec" data-action="info" data-arg="${esc(entity)}" aria-label="${label}">${inner}</button>`;
   }
 
   _setpointColumn() {
@@ -607,12 +725,14 @@ class ComfortNetCtk04Card extends HTMLElement {
   }
 
   _bar(buttons) {
-    return `<div class="bar">${buttons.map((b) => (b
-      ? `<button class="btn ${b.cls}" data-action="${b.action}">${b.label}</button>`
-      : '<span class="btn spacer"></span>')).join('')}</div>`;
+    return `<div class="bar">${buttons.map((b) => {
+      if (!b) return '<span class="btn spacer"></span>';
+      if (b.note) return `<span class="barnote">${esc(b.note)}</span>`;
+      return `<button class="btn ${b.cls}" data-action="${b.action}">${b.label}</button>`;
+    }).join('')}</div>`;
   }
 
-  _optionScreen(tab, attr, options, labels, helpKey) {
+  _optionScreen(tab, attr, options, labels, helpKey, note) {
     const current = this._choice ?? this._attrs[attr];
     const items = options.map((o) => ({
       label: this._label(attr, o, labels), action: 'choose', arg: o, sel: o === current,
@@ -623,7 +743,7 @@ class ComfortNetCtk04Card extends HTMLElement {
     this._helpKey = helpKey;
     return `${this._tabs(tab)}<div class="body">${body}</div>
       ${this._bar([{ cls: 'red', label: 'Cancel', action: 'cancel' }, { cls: 'yellow', label: 'Help', action: 'help' },
-    null, { cls: 'green', label: 'Done', action: 'done' }])}`;
+    note ? { note } : null, { cls: 'green', label: 'Done', action: 'done' }])}`;
   }
 
   _systemScreen() {
@@ -640,8 +760,23 @@ class ComfortNetCtk04Card extends HTMLElement {
     null, { cls: 'green', label: 'Done', action: 'done' }])}`;
   }
 
+  // Does the entity say it takes fan settings? The FAN screen works either way.
+  _fanSupported() {
+    return (this._features() & FEAT.FAN_MODE) !== 0 && (this._attrs.fan_modes || []).length > 0;
+  }
+
+  // The fan_modes option wins; then the entity's own list; then the CTK04's.
+  _fanModes() {
+    const cfg = this._config.fan_modes;
+    if (Array.isArray(cfg) && cfg.length) return cfg.map(String);
+    const own = this._attrs.fan_modes;
+    if (Array.isArray(own) && own.length) return own;
+    return DEFAULT_FAN_MODES;
+  }
+
   _fanScreen() {
-    return this._optionScreen('fan', 'fan_mode', this._attrs.fan_modes || [], FAN_LABELS, 'fan');
+    const note = this._fanSupported() ? '' : 'Fan setting not reported';
+    return this._optionScreen('fan', 'fan_mode', this._fanModes(), FAN_LABELS, 'fan', note);
   }
 
   _menuItems() {
@@ -870,6 +1005,7 @@ class ComfortNetCtk04Card extends HTMLElement {
         this._render();
         break;
       }
+      case 'info': this._moreInfo(arg); break;
       case 'help': this._help = true; this._render(); break;
       case 'help-close': this._help = false; this._render(); break;
       case 'cancel': this._go('home'); break;
@@ -888,7 +1024,10 @@ class ComfortNetCtk04Card extends HTMLElement {
         if (c && c !== s.state) this._call('set_hvac_mode', { entity_id: id, hvac_mode: c });
         break;
       case 'fan':
-        if (c && c !== a.fan_mode) this._call('set_fan_mode', { entity_id: id, fan_mode: c });
+        if (c && c !== a.fan_mode) {
+          this._call('set_fan_mode', { entity_id: id, fan_mode: c }, null,
+            this._fanSupported() ? null : 'This thermostat does not accept fan settings yet');
+        }
         break;
       case 'preset':
         if (c && c !== a.preset_mode) this._call('set_preset_mode', { entity_id: id, preset_mode: c });
@@ -994,19 +1133,19 @@ class ComfortNetCtk04Card extends HTMLElement {
     });
   }
 
-  _call(service, data, onError) {
+  _call(service, data, onError, failMessage) {
     if (!this._hass) return;
     Promise.resolve(this._hass.callService('climate', service, data)).catch((err) => {
       this.dispatchEvent(new CustomEvent('hass-notification', {
-        bubbles: true, composed: true, detail: { message: `Thermostat: ${err?.message || err}` },
+        bubbles: true, composed: true, detail: { message: `Thermostat: ${failMessage || err?.message || err}` },
       }));
       if (onError) onError(err);
     });
   }
 
-  _moreInfo() {
+  _moreInfo(entityId) {
     this.dispatchEvent(new CustomEvent('hass-more-info', {
-      bubbles: true, composed: true, detail: { entityId: this._config.entity },
+      bubbles: true, composed: true, detail: { entityId: entityId || this._config.entity },
     }));
   }
 
@@ -1038,6 +1177,9 @@ const EDITOR_SCHEMA = [
   { name: 'outdoor_temperature_entity', selector: { entity: { domain: 'sensor', device_class: 'temperature' } } },
   { name: 'outdoor_humidity_entity', selector: { entity: { domain: 'sensor', device_class: 'humidity' } } },
   { name: 'weather_entity', selector: { entity: { domain: 'weather' } } },
+  { name: 'fan_modes', selector: { select: { multiple: true, custom_value: true, options: [
+    { value: 'auto', label: 'Auto' }, { value: 'on', label: 'On' }, { value: 'circulate', label: 'Circulate' },
+    { value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }] } } },
   { name: 'show_bezel', selector: { boolean: {} } },
   { name: 'beep', selector: { boolean: {} } },
   { name: 'deadband', selector: { number: { min: 0, max: 10, step: 0.5, mode: 'box' } } },
@@ -1049,6 +1191,7 @@ const EDITOR_LABELS = {
   outdoor_temperature_entity: 'Outdoor temperature sensor (optional)',
   outdoor_humidity_entity: 'Outdoor humidity sensor (optional)',
   weather_entity: 'Weather entity for outdoor readings (optional)',
+  fan_modes: 'FAN screen choices (optional; default: the thermostat\'s own, else Auto / On / Circulate)',
   show_bezel: 'Show the white thermostat housing',
   beep: 'Beep on touch',
   deadband: 'Minimum gap between heat and cool settings (default 2 °F / 1 °C)',

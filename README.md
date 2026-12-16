@@ -11,7 +11,7 @@ It works with any `climate` entity. It was made for [ComfortNet Bridge](https://
 | ▲ / ▼ on the home screen (tap or hold) | `climate.set_temperature`. The value turns yellow while you change it and is sent 1.5 s after you stop. |
 | HEAT / COOL in Automatic (`heat_cool`) | Chooses which setting the arrows change. The two settings are kept at least the dead band apart. |
 | SYSTEM | `climate.set_hvac_mode` (Heat, Cool, Automatic, Auto, Dry, Fan Only, Off: whatever the entity offers) |
-| FAN | `climate.set_fan_mode` |
+| FAN | `climate.set_fan_mode`. Lists the entity's fan modes; if it reports none, Auto / On / Circulate (or your `fan_modes`), with "Fan setting not reported" and nothing checked. Done still sends the setting, so the screen starts working as soon as the thermostat accepts it. |
 | "following schedule" line, or MENU → Schedule / Hold | `climate.set_preset_mode` |
 | MENU → Humidity | `climate.set_humidity` |
 | MENU → Air Direction | `climate.set_swing_mode` |
@@ -19,7 +19,7 @@ It works with any `climate` entity. It was made for [ComfortNet Bridge](https://
 | MENU → Clean Screen | Ignores touches for 30 seconds |
 | MENU → History / More Info | Opens Home Assistant's more-info dialog |
 
-The home screen shows the date and time, indoor temperature and humidity, the STATUS line (`heat on`, `cool on`, `fan on` or `<mode> mode`) and, if you give it a sensor, OUTDOOR. Menu items only appear when the entity supports them. On list screens, nothing changes until you touch Done. Cancel, or no touches for a minute, returns to the home screen.
+The home screen shows the date and time, indoor temperature and humidity, the STATUS line (`heat on`, `cool on`, `fan on` or `<mode> mode`) and, if you give it a sensor or weather entity, OUTDOOR. With a weather entity, OUTDOOR also shows the current condition (clear night, rain, snow and so on) as an icon and text; partly cloudy shows a moon when `sun.sun` is below the horizon. Touch any reading to open its entity's more-info dialog with its history. Menu items only appear when the entity supports them. On list screens, nothing changes until you touch Done. Cancel, or no touches for a minute, returns to the home screen.
 
 For an entity with a heat/cool range, such as ComfortNet Bridge, the arrows change the heat setting in Heat, the cool setting in Cool, and either one in Automatic.
 
@@ -39,7 +39,8 @@ entity: climate.comfortnet_bridge
 name: Hallway                                         # optional, under the screen
 outdoor_temperature_entity: sensor.outdoor_temperature  # optional
 outdoor_humidity_entity: sensor.outdoor_humidity        # optional
-# weather_entity: weather.home                        # optional, used for any outdoor value not set above
+# weather_entity: weather.home                        # optional: condition icon, and any outdoor value not set above
+# fan_modes: [auto, on, circulate]  # optional: FAN screen choices, sent as-is to set_fan_mode
 show_bezel: true        # false = just the screen
 beep: false             # true = short beep on every touch
 deadband: 2             # minimum heat-to-cool gap; default 2 °F / 1 °C

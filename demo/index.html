@@ -44,6 +44,8 @@
     }),
     'sensor.outdoor_temperature': st('sensor.outdoor_temperature', '38.4', { unit_of_measurement: '°F', device_class: 'temperature' }),
     'sensor.outdoor_humidity': st('sensor.outdoor_humidity', '62', { unit_of_measurement: '%', device_class: 'humidity' }),
+    'weather.home': st('weather.home', 'clear-night', { temperature: 37, humidity: 64, friendly_name: 'Home' }),
+    'sun.sun': st('sun.sun', 'below_horizon', {}),
   };
   const log = (m) => { const el = document.getElementById('log'); el.textContent = `${new Date().toLocaleTimeString()}  ${m}\n` + el.textContent; };
   const cards = [];
@@ -52,6 +54,10 @@
     config: { unit_system: { temperature: '°F' }, time_zone: 'America/New_York' },
     callService: (domain, service, data) => {
       log(`${domain}.${service} ${JSON.stringify(data)}`);
+      if (service === 'set_fan_mode' && !(states[data.entity_id].attributes.supported_features & 8)) {
+        // Like Home Assistant: an entity without FAN_MODE refuses the call.
+        return new Promise((_, reject) => setTimeout(() => reject(new Error(`Entity ${data.entity_id} does not support this service.`)), 400));
+      }
       return new Promise((resolve) => setTimeout(() => {
         const cur = states[data.entity_id];
         const a = { ...cur.attributes };
@@ -81,8 +87,14 @@
     return c;
   };
   window.card1 = make('c1', { entity: 'climate.comfortnet_bridge', name: 'Hallway', beep: true,
-    outdoor_temperature_entity: 'sensor.outdoor_temperature', outdoor_humidity_entity: 'sensor.outdoor_humidity' });
-  window.card2 = make('c2', { entity: 'climate.full', show_bezel: false, outdoor_temperature_entity: 'sensor.outdoor_temperature' });
+    outdoor_temperature_entity: 'sensor.outdoor_temperature', outdoor_humidity_entity: 'sensor.outdoor_humidity',
+    weather_entity: 'weather.home' });
+  window.card2 = make('c2', { entity: 'climate.full', show_bezel: false, weather_entity: 'weather.home' });
+  // Try every condition: setWeather('pouring')
+  window.setWeather = (state) => {
+    states = { ...states, 'weather.home': { ...states['weather.home'], state } };
+    const h = hass(); cards.forEach((c) => { c.hass = h; });
+  };
   window.addEventListener('hass-more-info', (e) => log(`more-info ${e.detail.entityId}`));
   window.addEventListener('hass-notification', (e) => log(`toast ${e.detail.message}`));
 </script>
